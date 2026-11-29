@@ -288,7 +288,7 @@ const COLORS = ["#2A55D9","#17875C","#C93B3B","#B86E00","#8048C8","#0E8A9A","#C2
 const PRI = {none:"No priority",low:"Low",medium:"Medium",high:"High"};
 const STATUS = {on_track:"On track",at_risk:"At risk",off_track:"Off track",complete:"Complete"};
 const RECUR = {none:"Doesn't repeat",daily:"Every day",weekdays:"Every weekday",weekly:"Every week",biweekly:"Every 2 weeks",monthly:"Every month"};
-const NOTIFY = {assigned:"A task is assigned to me", comments:"Comments and @mentions on my tasks", completed:"Tasks I follow are completed", reminders:"Due-date reminders"};
+const NOTIFY = {assigned:"A task is assigned to me", comments:"Comments and @mentions on my tasks", changes:"Changes to tasks I'm assigned to, created or follow", completed:"Tasks I follow are completed", reminders:"Due-date reminders"};
 const EMAIL_RE = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/;
 const S = {
   db:null, user:null, assets:null, me:null, readOnly:false, unavailable:false, slow:false, confirmed:{},
@@ -437,6 +437,7 @@ function updTask(id, patch, opts={}){
   patch.updatedAt = Date.now();
   const nt = {...t, ...patch}; S.tasks.set(id, nt); schedule();
   const pr = enqueue("tasks/"+id, () => S.db.doc("tasks/"+id).update(patch));
+  if (d && !("done" in patch) && !("deleted" in patch)) queueChangeEmail(id, d);
   if (!opts.noRules) runRules(t, nt);
   return pr;
 }
@@ -576,6 +577,21 @@ async function notifyComment(t, c){
     [`${personName(S.me)} commented:`, "", c.text.slice(0,3000), ...taskLines(t)], "comments");
   if (ok) toast(`Notified ${ok}`);
 }
+/* change emails: batched per task, sent 30 s after the last edit or when the page is hidden */
+const pendingChg = {};
+function queueChangeEmail(id, text){
+  const p = pendingChg[id] || (pendingChg[id] = {texts:[]});
+  if (!p.texts.includes(text)) p.texts.push(text);
+  clearTimeout(p.timer); p.timer = setTimeout(() => flushChange(id), 30000);
+}
+function flushChange(id){
+  const p = pendingChg[id]; if (!p) return; delete pendingChg[id]; clearTimeout(p.timer);
+  const t = S.tasks.get(id); if (!t || t.deleted) return;
+  sendNotice([t.assignee, t.createdBy, ...(t.followers||[])], `Updated: ${t.title}`,
+    [`${personName(S.me)} updated a task in Workbench:`, ...p.texts.map(x => "• " + x.charAt(0).toUpperCase() + x.slice(1)), ...taskLines(t)], "changes");
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") Object.keys(pendingChg).forEach(flushChange); });
+
 async function sendReminders(){
   const soon = liveTasks().filter(t => !t.done && t.assignee && t.due && dayDiff(t.due) <= 2);
   const byPerson = new Map(); for (const t of soon){ if (!byPerson.has(t.assignee)) byPerson.set(t.assignee, []); byPerson.get(t.assignee).push(t); }
@@ -1312,7 +1328,7 @@ function modal(m){
     const mine = S.members.get(S.me) || {};
     if (m.v == null) m.v = mine.nickname || "";
     if (m.em == null) m.em = mine.email || "";
-    if (m.nt == null) m.nt = {assigned:true, comments:true, completed:true, reminders:true, ...(mine.notify||{})};
+    if (m.nt == null) m.nt = {assigned:true, comments:true, changes:true, completed:true, reminders:true, ...(mine.notify||{})};
     const inp = h("input",{id:"keep-m-nick",value:m.v,placeholder:"e.g. Sam",maxlength:"40",oninput:e=>{m.v=e.target.value;}});
     const em = h("input",{id:"keep-m-email",type:"email",value:m.em,placeholder:"you@example.com",maxlength:"120",oninput:e=>{m.em=e.target.value;}});
     const save = () => {
@@ -1549,7 +1565,7 @@ async function boot(){
   if (S.me){
     db.doc("data/users/"+S.me+"/prefs").onSnapshot(s => { if (s.exists) S.prefs = s.data(); else if (!S.prefs) S.prefs = null; schedule(); }, e => console.warn("prefs", e));
     if (!S.readOnly){
-      try { const m = await db.doc("members/"+S.me).get(); if (!m.exists) await enqueue("members/"+S.me, () => db.doc("members/"+S.me).set({joinedAt:Date.now(), nickname:"", email:"", notify:{assigned:true,comments:true,completed:true,reminders:true}})); }
+      try { const m = await db.doc("members/"+S.me).get(); if (!m.exists) await enqueue("members/"+S.me, () => db.doc("members/"+S.me).set({joinedAt:Date.now(), nickname:"", email:"", notify:{assigned:true,comments:true,changes:true,completed:true,reminders:true}})); }
       catch(e){ console.warn(e); }
     }
   }

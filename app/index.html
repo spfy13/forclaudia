@@ -328,7 +328,7 @@ function newTask(pid, sid, title, extra){
   if (!title.trim() || S.readOnly) return;
   const t = {id:rid(), projectId:pid, sectionId:sid, title:title.trim(), notes:"", assignee:null, due:null, priority:"none", done:false,
     order:nextOrder(pid,sid), subtasks:[], comments:[], createdBy:S.me, createdAt:Date.now(), updatedAt:Date.now(), ...(extra||{})};
-  setTask(t); return t;
+  setTask(t); if (t.assignee && t.assignee!==S.me) notifyAssigned(t.id, t.assignee); return t;
 }
 function passes(t){
   if (S.status==="open" && t.done) return false;
@@ -373,7 +373,7 @@ function renderSide(){
   const foot = h("div",{class:"side-foot"});
   if (S.db && !S.readOnly) foot.append(h("button",{class:"nav-item",onclick:()=>openModal({type:"import"})}, svg(I.up), "Import from Asana"));
   if (S.db) foot.append(h("button",{class:"nav-item",onclick:exportCsv}, svg(I.dl), "Download a backup"));
-  if (S.me) foot.append(h("div",{class:"me-row"}, avatar(S.me), h("span",{}, h("b",{text:personName(S.me)}), " ", !S.readOnly ? h("button",{class:"linkbtn",onclick:()=>openModal({type:"name"}),text:"Edit name"}) : null)));
+  if (S.me) foot.append(h("div",{class:"me-row"}, avatar(S.me), h("span",{}, h("b",{text:personName(S.me)}), " ", !S.readOnly ? h("button",{class:"linkbtn",onclick:()=>openModal({type:"name"}),text:"Edit profile"}) : null)));
   side.append(foot);
 }
 const safeColor = c => COLORS.includes(c) ? c : COLORS[0];
@@ -611,7 +611,7 @@ function drawer(t){
     oninput:e=>{ autosize(); const v=e.target.value; debounceSave("title"+t.id,()=>{ if(v.trim()) updTask(t.id,{title:v.trim()}); }); },
     onkeydown:e=>{ if(e.key==="Enter"){ e.preventDefault(); e.target.blur(); } }}));
   // fields
-  const asg = h("select",{class:"sel",id:"d-asg",disabled:ro,onchange:e=>updTask(t.id,{assignee:e.target.value||null})},
+  const asg = h("select",{class:"sel",id:"d-asg",disabled:ro,onchange:e=>{ const v=e.target.value||null; updTask(t.id,{assignee:v}); if (v && v!==S.me) notifyAssigned(t.id, v); }},
     h("option",{value:"",text:"Unassigned"}), teamList().map(i=>h("option",{value:i,text:personName(i)+(i===S.me?" (you)":"")})));
   asg.value = t.assignee || "";
   const due = h("input",{type:"date",class:"sel",id:"d-due",value:t.due||"",disabled:ro,onchange:e=>updTask(t.id,{due:e.target.value||null})});
@@ -625,7 +625,7 @@ function drawer(t){
   const pri = h("select",{class:"sel",id:"d-pri",disabled:ro,onchange:e=>updTask(t.id,{priority:e.target.value})}, Object.entries(PRI).map(([k,v])=>h("option",{value:k,text:v})));
   pri.value = t.priority || "none";
   b.append(h("div",{class:"fields"},
-    h("label",{for:"d-asg",text:"Assignee"}), h("div",{style:"display:flex;gap:8px;align-items:center"}, avatar(t.assignee), asg),
+    h("label",{for:"d-asg",text:"Assignee"}), h("div",{style:"display:flex;flex-direction:column;gap:4px"}, h("div",{style:"display:flex;gap:8px;align-items:center"}, avatar(t.assignee), asg), emailHint(t.assignee)),
     h("label",{for:"d-due",text:"Due date"}), due,
     h("label",{for:"d-proj",text:"Project"}), psel,
     h("label",{for:"d-sec",text:"Section"}), ssel,
@@ -712,13 +712,23 @@ function modal(m){
     box.append(h("h2",{text:"Delete this task?"}), h("p",{text:`“${t?.title||""}” and its subtasks and comments will be removed for everyone.`}),
       h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",style:"background:var(--bad);border-color:var(--bad)",onclick:()=>{ S.modal=null; delTask(m.id); toast("Task deleted"); }},"Delete task")));
   } else if (m.type==="name"){
-    const cur = S.members.get(S.me)?.nickname || "";
-    const inp = h("input",{id:"keep-m-nick",value:m.v ?? cur,placeholder:"e.g. Sam",maxlength:"40",oninput:e=>{m.v=e.target.value;}});
-    const save = () => { const v=(m.v ?? cur).trim(); S.modal=null; S.members.set(S.me,{...(S.members.get(S.me)||{}),nickname:v}); schedule();
-      enqueue("members/"+S.me, ()=>S.db.doc("members/"+S.me).set({...(S.members.get(S.me)||{}), nickname:v})); };
-    inp.addEventListener("keydown", e=>{ if(e.key==="Enter") save(); });
-    box.append(h("h2",{text:"Your display name"}), h("p",{text:"This is how teammates see you on tasks and comments. Leave it blank to use your Claude account name."}),
-      h("div",{class:"field"}, h("label",{for:"keep-m-nick",text:"Name"}), inp), h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",onclick:save},"Save")));
+    const mine = S.members.get(S.me) || {};
+    if (m.v == null) m.v = mine.nickname || "";
+    if (m.em == null) m.em = mine.email || "";
+    const inp = h("input",{id:"keep-m-nick",value:m.v,placeholder:"e.g. Sam",maxlength:"40",oninput:e=>{m.v=e.target.value;}});
+    const em = h("input",{id:"keep-m-email",type:"email",value:m.em,placeholder:"you@example.com",maxlength:"120",oninput:e=>{m.em=e.target.value;}});
+    const err = h("p",{style:"color:var(--bad);font-size:13px",hidden:!m.err,text:m.err||""});
+    const save = () => {
+      const v = m.v.trim(), e2 = m.em.trim();
+      if (e2 && !EMAIL_RE.test(e2)){ m.err = "That email address doesn't look right. Check it and try again."; schedule(); return; }
+      const body = {...mine, nickname:v, email:e2}; S.modal=null; S.members.set(S.me, body); schedule();
+      enqueue("members/"+S.me, ()=>S.db.doc("members/"+S.me).set(body)).then(()=>toast("Profile saved"));
+    };
+    [inp, em].forEach(x => x.addEventListener("keydown", e=>{ if(e.key==="Enter") save(); }));
+    box.append(h("h2",{text:"Your profile"}),
+      h("div",{class:"field"}, h("label",{for:"keep-m-nick",text:"Display name"}), inp, h("span",{class:"tiny",text:"How teammates see you. Leave blank to use your Claude account name."})),
+      h("div",{class:"field"}, h("label",{for:"keep-m-email",text:"Email for assignment notifications"}), em, h("span",{class:"tiny",text:"When a teammate assigns you a task, Workbench emails this address. Your teammates can see it. Leave blank to turn emails off."})),
+      err, h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",onclick:save},"Save")));
   } else if (m.type==="import"){
     box.append(h("h2",{text:"Import from Asana"}),
       h("p",{text:"In Asana, open a project, choose the project menu, then Export / Print → CSV. Pick that file here. Sections, due dates, notes, completion and subtasks come across. Each CSV becomes one project."}),
@@ -729,9 +739,49 @@ function modal(m){
   return wrap;
 }
 
+/* ---------- assignment emails (sent from the assigner's Gmail) ---------- */
+const APP_URL = "https://claude.ai/artifact/FCbh7bfaQNstUUhXQF5TvD";
+const EMAIL_RE = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/;
+function emailHint(id){
+  if (!id || id === S.me) return null;
+  const em = S.members.get(id)?.email;
+  return h("span",{class:"tiny",text: em ? "They get an email when you assign them a task." : `${personName(id)} hasn't added an email, so they won't be emailed.`});
+}
+async function notifyAssigned(taskId, assigneeId){
+  const to = S.members.get(assigneeId)?.email;
+  if (!to || !EMAIL_RE.test(to)) return;
+  const mcp = await window.claude?.use?.("mcp");
+  if (!mcp){ toast("Email isn't available here, so the assignment was saved without one."); return; }
+  const t = S.tasks.get(taskId); if (!t) return;
+  const p = S.projects.get(t.projectId);
+  const clean = x => String(x||"").replace(/[\r\n]+/g," ").slice(0,150);
+  const lines = [`${personName(S.me)} assigned you a task in Workbench.`, "", `Task: ${t.title}`, `Project: ${p?.name || "—"}`];
+  if (t.due) lines.push(`Due: ${dueLabel(t.due)} (${t.due})`);
+  if (t.priority && t.priority !== "none") lines.push(`Priority: ${PRI[t.priority]}`);
+  if (t.notes) lines.push("", t.notes.slice(0,2000));
+  lines.push("", `Open Workbench: ${APP_URL}`);
+  const name = personName(assigneeId);
+  try {
+    await mcp.callTool("Gmail", "send_message", {to:[to], subject: clean(`New task for you: ${t.title}`), body: lines.join("\n")});
+    toast(`Emailed ${name} about this task`);
+  } catch(e){
+    const c = e && e.code;
+    const msg = {
+      server_not_connected: "Task assigned. To email teammates, connect Gmail in claude.ai Settings → Connectors.",
+      needs_reauth: "Task assigned, but Gmail needs reconnecting in claude.ai Settings → Connectors.",
+      selection_required: "Task assigned. Choose which Gmail account to use when Claude asks, then try again.",
+      approval_required: "Task assigned without an email. Allow Gmail for this page when Claude asks to send notifications.",
+      not_in_manifest: "Task assigned. Gmail is turned off for this page, so no email was sent.",
+      blocked_by_policy: "Task assigned. Your organization doesn't allow sending email from here.",
+      tool_error: `Task assigned, but Gmail couldn't send the email to ${name}. Check their address in their profile.`
+    }[c] || `Task assigned, but the email to ${name} may not have been sent.`;
+    console.warn("email", e); toast(msg);
+  }
+}
+
 /* ---------- toast ---------- */
 let tt;
-function toast(msg){ S.toast = msg; clearTimeout(tt); tt = setTimeout(()=>{ S.toast=null; schedule(); }, 3200); schedule(); }
+function toast(msg){ S.toast = msg; clearTimeout(tt); tt = setTimeout(()=>{ S.toast=null; schedule(); }, msg.length > 60 ? 6500 : 3200); schedule(); }
 
 /* ---------- Asana CSV import ---------- */
 function parseCsv(text){

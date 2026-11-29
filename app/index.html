@@ -781,16 +781,21 @@ async function notifyAssigned(taskId, assigneeId){
 
 /* ---------- toast ---------- */
 let tt;
-function toast(msg){ S.toast = msg; clearTimeout(tt); tt = setTimeout(()=>{ S.toast=null; schedule(); }, msg.length > 60 ? 6500 : 3200); schedule(); }
+function toast(msg){ S.toast = msg; clearTimeout(tt); tt = setTimeout(()=>{ S.toast=null; schedule(); }, msg.length > 60 ? 9000 : 3200); schedule(); }
 
 /* ---------- Asana CSV import ---------- */
-function parseCsv(text){
+function detectDelim(text){
+  const first = text.split(/\r?\n/).find(l => l.trim()) || "";
+  const best = [",",";","\t","|"].map(d => [d, first.split(d).length]).sort((a,b)=>b[1]-a[1])[0];
+  return best[1] > 1 ? best[0] : ",";
+}
+function parseCsv(text, delim=","){
   const rows = []; let row = [], cell = "", q = false;
   for (let i=0;i<text.length;i++){
     const c = text[i];
     if (q){ if (c === '"'){ if (text[i+1] === '"'){ cell += '"'; i++; } else q = false; } else cell += c; }
     else if (c === '"') q = true;
-    else if (c === ","){ row.push(cell); cell = ""; }
+    else if (c === delim){ row.push(cell); cell = ""; }
     else if (c === "\n" || c === "\r"){ if (c === "\r" && text[i+1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
     else cell += c;
   }
@@ -799,11 +804,17 @@ function parseCsv(text){
 }
 async function importCsv(file){
   const text = (await file.text()).replace(/^﻿/, "");
-  const rows = parseCsv(text);
+  if (text.startsWith("PK")){ toast("That's an Excel file, not a CSV. In Asana choose Export / Print → CSV, or in Excel use Save As → CSV."); return; }
+  let rows = parseCsv(text, detectDelim(text));
+  const norm = x => x.trim().replace(/^"+|"+$/g,"").trim().toLowerCase();
+  const NAMES = ["name","task name","task","title","summary"];
+  const hi = rows.slice(0,8).findIndex(r => r.some(x => NAMES.includes(norm(x))));
+  if (hi < 0){ const cols = (rows[0]||[]).slice(0,8).map(x=>x.trim()).filter(Boolean).join(", "); toast(cols ? `Couldn't find a task name column. This file's columns are: ${cols}` : "That file is empty."); console.warn("csv header", rows.slice(0,3)); return; }
+  rows = rows.slice(hi);
   if (rows.length < 2){ toast("That file has no tasks in it."); return; }
-  const head = rows[0].map(x=>x.trim().toLowerCase());
+  const head = rows[0].map(norm);
   const col = (...names) => { for (const n of names){ const i = head.indexOf(n); if (i >= 0) return i; } return -1; };
-  const cName = col("name","task name","title"), cSec = col("section/column","section","column"), cNotes = col("notes","description"),
+  const cName = col(...NAMES), cSec = col("section/column","section","column"), cNotes = col("notes","description"),
         cDue = col("due date","due"), cDone = col("completed at","completed"), cParent = col("parent task","parent"), cAsg = col("assignee"), cPri = col("priority");
   if (cName < 0){ toast("This doesn't look like an Asana CSV: there is no Name column."); return; }
   const get = (r,i) => i>=0 ? (r[i]||"").trim() : "";

@@ -256,6 +256,10 @@ details.hist summary{cursor:pointer;color:var(--muted);font-size:13px;font-weigh
 .tbl tr.click{cursor:pointer}
 .tbl tr.drag{opacity:.4}
 .wl-hint td{height:3px;padding:0!important;background:var(--accent)}
+.wl-drag tr[data-wl]{user-select:none;-webkit-user-select:none;cursor:grab}
+.wl-drag .handle{touch-action:none;padding:6px 2px}
+body.dragging,body.dragging *{cursor:grabbing!important;user-select:none}
+.wl-ghost{position:fixed;z-index:60;pointer-events:none;background:var(--surface);color:var(--fg);border:1px solid var(--accent);border-radius:6px;padding:4px 10px;box-shadow:var(--shadow);font-weight:600;white-space:nowrap}
 .handle{cursor:grab;color:var(--faint);margin-right:6px;letter-spacing:-2px}
 .wl-group{margin-bottom:10px}
 .wl-group.closed{margin-bottom:0;border-bottom:1px solid var(--line)}
@@ -1620,15 +1624,15 @@ function renderWaitlist(main){
   const groups = new Map();
   for (const e of list){ const k = (e.service||"").trim() || NO_SVC; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
   const keys = wlGroupKeys(groups.keys()); const allKeys = wlAllGroups();
-  if (canDrag && list.length > 1) body.append(h("p",{class:"tiny",style:"margin:-4px 0 12px;display:block",text:"Drag people by the ⋮⋮ handle to change their order. Drag into another service to move them there."}));
+  if (canDrag && list.length > 1) body.append(h("p",{class:"tiny",style:"margin:-4px 0 12px;display:block",text:"Drag a person to change their order, or drag them into another service to move them there. On a phone, drag by the ⋮⋮ handle."}));
   for (const k of keys){
     const rows = groups.get(k);
     const waiting = rows.filter(e => WL_ACTIVE.includes(wlStatus(e)));
     const oldest = waiting.map(e=>e.added).filter(Boolean).sort()[0];
-    const tb = h("tbody");
+    const tb = h("tbody",{class:canDrag?"wl-drag":null});
     for (const e of rows){
       const lc = lastContact(e);
-      const tr = h("tr",{class:"click","data-wl":e.id,draggable:canDrag?"true":null,tabindex:"0",onclick:()=>{S.openWl=e.id;schedule();},onkeydown:ev=>{ if(ev.key==="Enter"){S.openWl=e.id;schedule();} }},
+      const tr = h("tr",{class:"click","data-wl":e.id,tabindex:"0",onclick:()=>{ if (tr._skipClick){ tr._skipClick=false; return; } S.openWl=e.id;schedule();},onkeydown:ev=>{ if(ev.key==="Enter"){S.openWl=e.id;schedule();} }},
         h("td",{class:"num",style:"white-space:nowrap"}, canDrag ? h("span",{class:"handle","aria-hidden":"true",text:"⋮⋮"}) : null, String(pos.get(e.id)||"—")),
         h("td",{}, h("div",{style:"font-weight:600",text:e.name||"Unnamed"}), e.guardian ? h("div",{class:"tiny",text:"Carer: "+e.guardian}) : null,
           e.splose && SPLOSE_RE.test(e.splose) ? h("a",{class:"tiny",style:"color:var(--accent)",href:e.splose,target:"_blank",rel:"noopener noreferrer",onclick:ev=>ev.stopPropagation()},"Open in Splose \u2197") : null),
@@ -1637,13 +1641,10 @@ function renderWaitlist(main){
         h("td",{text:waitLabel(e.added)}),
         h("td",{}, h("span",{class:"chip "+({booked:"complete",removed:"",offered:"on_track",contacted:"tag"}[wlStatus(e)]||""),text:WL_STATUS[wlStatus(e)]})),
         h("td",{class:"tiny",text: lc ? `${lc.text} \u00b7 ${ago(lc.at)}` : "No contact yet"}));
-      if (canDrag){
-        tr.addEventListener("dragstart", ev => { S.wlDrag = e.id; tr.classList.add("drag"); try{ ev.dataTransfer.setData("text/plain", e.id); ev.dataTransfer.effectAllowed="move"; }catch(_){} });
-        tr.addEventListener("dragend", () => { S.wlDrag = null; tr.classList.remove("drag"); document.querySelectorAll(".wl-hint").forEach(x=>x.remove()); });
-      }
+      if (canDrag) wlPointerDrag(tr, e.id);
       tb.append(tr);
     }
-    if (canDrag) wlDropZone(tb, k);
+    tb.dataset.group = k;
     const collapsed = S.wlCollapsed.has(k); const gi = allKeys.indexOf(k);
     const meta = `${waiting.length} waiting${oldest ? ` \u00b7 longest ${waitLabel(oldest)}` : ""}${rows.length>waiting.length ? ` \u00b7 ${rows.length-waiting.length} past` : ""}`;
     body.append(h("div",{class:"wl-group"+(collapsed?" closed":"")},
@@ -1686,18 +1687,46 @@ function wlIdx(tb, y){
   return {i:items.length, before:null};
 }
 function wlReorder(ids){ ids.forEach((id, i) => { const e = S.waitlist.get(id); const r = (i+1)*1024; if (e && e.rank !== r) updWl(id, {rank:r}); }); }
-function wlDropZone(tb, groupKey){
-  tb.addEventListener("dragover", ev => { if (!S.wlDrag) return; ev.preventDefault(); document.querySelectorAll(".wl-hint").forEach(x=>x.remove());
-    const {before} = wlIdx(tb, ev.clientY); const hint = h("tr",{class:"wl-hint"}, h("td",{colspan:"7"})); before ? tb.insertBefore(hint, before) : tb.append(hint); });
-  tb.addEventListener("dragleave", ev => { if (!tb.contains(ev.relatedTarget)) tb.querySelectorAll(".wl-hint").forEach(x=>x.remove()); });
-  tb.addEventListener("drop", ev => {
-    ev.preventDefault(); const id = S.wlDrag; S.wlDrag = null; if (!id) return;
-    const {i} = wlIdx(tb, ev.clientY);
-    const ids = [...tb.querySelectorAll("tr[data-wl]")].map(r => r.dataset.wl).filter(x => x !== id);
-    ids.splice(i, 0, id);
-    const e = S.waitlist.get(id); const svc = groupKey === NO_SVC ? "" : groupKey;
-    if (e && (e.service||"").trim() !== svc) updWl(id, {service:svc}, `moved them to ${svc || "no service"}`);
-    wlReorder(ids);
+function wlTbodyAt(x, y){ const el = document.elementFromPoint(x, y); return el && el.closest("tbody[data-group]"); }
+function wlDropOn(tb, y, id){
+  const {i} = wlIdx(tb, y);
+  const ids = [...tb.querySelectorAll("tr[data-wl]")].map(r => r.dataset.wl).filter(x => x !== id);
+  ids.splice(i, 0, id);
+  const e = S.waitlist.get(id); const k = tb.dataset.group; const svc = k === NO_SVC ? "" : k;
+  if (e && (e.service||"").trim() !== svc) updWl(id, {service:svc}, `moved them to ${svc || "no service"}`);
+  wlReorder(ids);
+}
+function wlPointerDrag(tr, id){
+  tr.addEventListener("pointerdown", ev => {
+    if (ev.button !== 0 || ev.target.closest("a,button,input,select,textarea")) return;
+    if (ev.pointerType !== "mouse" && !ev.target.closest(".handle")) return;
+    const sx = ev.clientX, sy = ev.clientY; let dragging = false, ghost = null, last = null;
+    const scroller = tr.closest(".body");
+    const clearHints = () => document.querySelectorAll(".wl-hint").forEach(x => x.remove());
+    const move = e => {
+      if (!dragging){
+        if (Math.hypot(e.clientX - sx, e.clientY - sy) < 6) return;
+        dragging = true; S.wlDrag = id; tr.classList.add("drag"); document.body.classList.add("dragging");
+        ghost = h("div",{class:"wl-ghost",text:(S.waitlist.get(id)||{}).name || "Moving"}); document.body.append(ghost);
+      }
+      e.preventDefault(); last = e;
+      ghost.style.left = (e.clientX + 14) + "px"; ghost.style.top = (e.clientY + 10) + "px";
+      clearHints();
+      const tb = wlTbodyAt(e.clientX, e.clientY);
+      if (tb){ const {before} = wlIdx(tb, e.clientY); const hint = h("tr",{class:"wl-hint"}, h("td",{colspan:"7"})); before ? tb.insertBefore(hint, before) : tb.append(hint); }
+      if (scroller){ const r = scroller.getBoundingClientRect(); if (e.clientY < r.top + 40) scroller.scrollTop -= 12; else if (e.clientY > r.bottom - 40) scroller.scrollTop += 12; }
+    };
+    const up = e => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up);
+      if (!dragging) return;
+      tr._skipClick = true; clearHints(); ghost && ghost.remove(); tr.classList.remove("drag"); document.body.classList.remove("dragging");
+      const pt = e.type === "pointercancel" ? null : (last || e);
+      const tb = pt && wlTbodyAt(pt.clientX, pt.clientY);
+      if (tb) wlDropOn(tb, pt.clientY, id);
+      S.wlDrag = null;
+      setTimeout(() => { tr._skipClick = false; }, 300);
+    };
+    window.addEventListener("pointermove", move, {passive:false}); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
   });
 }
 function wlMove(e, dir){

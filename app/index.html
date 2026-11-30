@@ -1422,7 +1422,11 @@ function modal(m){
     box.append(h("h2",{text:"Add to waitlist"}), h("datalist",{id:"wl-services"}, WL_SERVICES.map(s=>h("option",{value:s}))),
       h("div",{class:"def-add",style:"align-items:flex-start"}, inp("name","Client name *","Full name"), inp("guardian","Parent / carer","If a child")),
       h("div",{class:"def-add",style:"align-items:flex-start"}, inp("phone","Phone","","tel"), inp("email","Email","","email")),
-      h("div",{class:"def-add",style:"align-items:flex-start"}, h("div",{class:"field"}, h("label",{for:"keep-wln-service",text:"Service needed"}), h("input",{id:"keep-wln-service",list:"wl-services",value:f.service,oninput:e=>{f.service=e.target.value;}})),
+      h("div",{class:"def-add",style:"align-items:flex-start"}, h("div",{class:"field"}, h("label",{for:"wln-svc",text:"Service needed"}), (() => {
+          const sl = h("select",{id:"wln-svc",onchange:e=>{ f.svcNew = e.target.value === "__new"; f.service = f.svcNew ? "" : e.target.value; schedule(); }},
+            h("option",{value:"",text:"\u2014"}), wlServiceOptions().map(o=>h("option",{value:o,text:o})), h("option",{value:"__new",text:"+ New service\u2026"}));
+          sl.value = f.svcNew ? "__new" : f.service; return sl; })(),
+          f.svcNew ? h("input",{id:"keep-wln-service",placeholder:"Name the new service",value:f.service,oninput:e=>{f.service=e.target.value;}}) : null),
         h("div",{class:"field"}, h("label",{for:"wln-fund",text:"Funding"}), fund), h("div",{class:"field"}, h("label",{for:"wln-pri",text:"Priority"}), pri)),
       h("div",{class:"def-add",style:"align-items:flex-start"}, inp("availability","Availability","e.g. Tue/Thu after school"), inp("referral","Referred by","e.g. GP, school, self")),
       h("label",{class:"tiny",style:"gap:8px;font-size:13px;color:var(--fg)"}, h("input",{type:"checkbox",id:"wln-notice",checked:f.notified,onchange:e=>{f.notified=e.target.checked;}}), "I've told them how we store and use their details (privacy notice)"),
@@ -1449,6 +1453,13 @@ function modal(m){
         h("label",{}, h("input",{type:"checkbox",id:"wlm-dupe",checked:m.skipDupes,onchange:e=>{m.skipDupes=e.target.checked;}}), "Skip people whose name is already on the waitlist")),
       m.busy ? h("p",{style:"color:var(--fg)",text:m.busy}) : null,
       h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",disabled:!!m.busy || m.map.name < 0,onclick:()=>runWlImport(m)}, m.map.name < 0 ? "Choose the client name column" : `Import ${n}`)));
+  } else if (m.type==="wlSvc"){
+    const inp = h("input",{id:"keep-wls-name",value:m.v||"",placeholder:"e.g. School readiness",oninput:ev=>{m.v=ev.target.value;}});
+    const save = () => { const v = (m.v||"").trim(); if (!v){ inp.focus(); return; } S.modal = null; updWl(m.id,{service:v},`moved them to ${v}`); };
+    inp.addEventListener("keydown", ev => { if (ev.key === "Enter") save(); });
+    box.append(h("h2",{text:"New service"}), h("div",{class:"field"}, h("label",{for:"keep-wls-name",text:"Service name"}), inp),
+      h("p",{class:"tiny",text:"They'll move into a new group with this name."}),
+      h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",onclick:save},"Save")));
   } else if (m.type==="wlRemove"){
     const e = S.waitlist.get(m.id); if (m.reason == null) m.reason = WL_REASONS[0];
     const rs = h("select",{id:"wlr-reason",onchange:ev=>{m.reason=ev.target.value;}}, WL_REASONS.map(r=>h("option",{value:r,text:r}))); rs.value = m.reason;
@@ -1647,6 +1658,7 @@ function renderWaitlist(main){
   main.append(body);
 }
 const NO_SVC = "No service chosen";
+function wlServiceOptions(current){ return [...new Set([...wlAllGroups().filter(k => k !== NO_SVC), ...WL_SERVICES, ...(current ? [current] : [])])]; }
 function wlGroupKeys(keysIter){
   const order = (S.wlSettings && S.wlSettings.groupOrder) || [];
   return [...keysIter].sort((x,y) => { const ix = order.indexOf(x), iy = order.indexOf(y);
@@ -1715,7 +1727,11 @@ function wlDrawer(e){
     return [h("label",{for:i.id,text:label}), h("div",{class:"inline"}, i, e[key] ? h("button",{class:"btn sm",onclick:()=>{ try{ navigator.clipboard.writeText(e[key]).then(()=>toast("Copied"),()=>{ i.select(); toast("Press Ctrl+C or ⌘C to copy"); }); }catch(_){ i.select(); } }},"Copy") : null)];
   };
   const sel = (key, label, opts, def) => { const s = h("select",{class:"sel",id:`wl-${key}`,disabled:ro,onchange:ev=>updWl(e.id,{[key]:ev.target.value},`changed ${label.toLowerCase()}`)}, Object.entries(opts).map(([k,v])=>h("option",{value:k,text:v}))); s.value = e[key]||def; return [h("label",{for:s.id,text:label}), s]; };
-  const svc = h("input",{class:"sel",id:`keep-wl-service-${e.id}`,list:"wl-services",value:e.service||"",disabled:ro,onchange:ev=>updWl(e.id,{service:ev.target.value.trim()},"changed the service")});
+  const svc = h("select",{class:"sel",id:`wl-svc-${e.id}`,disabled:ro,onchange:ev=>{ const v = ev.target.value;
+      if (v === "__new"){ ev.target.value = e.service||""; openModal({type:"wlSvc",id:e.id}); return; }
+      updWl(e.id,{service:v},`moved them to ${v || "no service"}`); }},
+    h("option",{value:"",text:"\u2014 No service \u2014"}), wlServiceOptions(e.service).map(o=>h("option",{value:o,text:o})), h("option",{value:"__new",text:"+ New service\u2026"}));
+  svc.value = e.service||"";
   b.append(h("datalist",{id:"wl-services"}, WL_SERVICES.map(s=>h("option",{value:s}))));
   b.append(h("div",{class:"fields"},
     ...txt("guardian","Parent / carer"), ...secret("phone","Phone","tel"), ...secret("email","Email","email"), ...txt("dob","Date of birth","date"),

@@ -1,4 +1,4 @@
-<title>Workbench</title>
+<title>Not Asana</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
@@ -581,7 +581,7 @@ function taskLines(t){
   if (t.assignee) l.push(`Assignee: ${personName(t.assignee)}`);
   if (t.due) l.push(`Due: ${dueLabel(t.due)} (${t.due})`);
   if (t.priority && t.priority !== "none") l.push(`Priority: ${PRI[t.priority]}`);
-  l.push("", `Open Workbench: ${APP_URL}`);
+  l.push("", `Open Not Asana: ${APP_URL}`);
   return l;
 }
 const clean = x => String(x||"").replace(/[\r\n]+/g," ").slice(0,150);
@@ -591,13 +591,13 @@ async function sendNotice(ids, subject, lines, kind, includeMe){
     .filter(([,m]) => m && m.email && EMAIL_RE.test(m.email) && (!kind || (m.notify||{})[kind] !== false));
   if (!rc.length || S.mailOff) return false;
   const mcp = await window.claude?.use?.("mcp");
-  if (!mcp){ S.mailOff = true; S.mailOffWhy = "Emails can't be sent from this view. Open Workbench on claude.ai in a browser."; schedule(); return false; }
+  if (!mcp){ S.mailOff = true; S.mailOffWhy = "Emails can't be sent from this view. Open Not Asana on claude.ai in a browser."; schedule(); return false; }
   const names = rc.map(([i]) => personName(i)).join(", ");
   try {
     const g = GENERIC[kind || "rule"] || GENERIC.rule;
     const subj = EMAIL_DETAIL ? subject : g[0];
-    const body = EMAIL_DETAIL ? lines.join("\n") : `${personName(S.me)} ${g[1]}.\n\nOpen Workbench to see it: ${APP_URL}\n\nFor privacy, Workbench emails never include task details.`;
-    await mcp.callTool("Gmail", "send_message", {to: rc.map(([,m]) => m.email), subject: clean("[Workbench] " + subj), body});
+    const body = EMAIL_DETAIL ? lines.join("\n") : `${personName(S.me)} ${g[1]}.\n\nOpen Not Asana to see it: ${APP_URL}\n\nFor privacy, Not Asana emails never include task details.`;
+    await mcp.callTool("Gmail", "send_message", {to: rc.map(([,m]) => m.email), subject: clean("[Not Asana] " + subj), body});
     return names;
   } catch(e){
     const c = e && e.code; console.warn("email", e);
@@ -616,11 +616,11 @@ async function sendNotice(ids, subject, lines, kind, includeMe){
 }
 async function notifyAssigned(t){
   if (!t.assignee || t.assignee === S.me) return;
-  const ok = await sendNotice([t.assignee], `New task for you: ${t.title}`, [`${personName(S.me)} assigned you a task in Workbench.`, ...taskLines(t), ...(t.notes ? ["", t.notes.slice(0,2000)] : [])], "assigned");
+  const ok = await sendNotice([t.assignee], `New task for you: ${t.title}`, [`${personName(S.me)} assigned you a task in Not Asana.`, ...taskLines(t), ...(t.notes ? ["", t.notes.slice(0,2000)] : [])], "assigned");
   if (ok) toast(`Emailed ${ok} about this task`);
 }
 function notifyCompleted(t){
-  sendNotice([t.createdBy, t.assignee, ...(t.followers||[])], `Completed: ${t.title}`, [`${personName(S.me)} completed a task in Workbench.`, ...taskLines(t)], "completed");
+  sendNotice([t.createdBy, t.assignee, ...(t.followers||[])], `Completed: ${t.title}`, [`${personName(S.me)} completed a task in Not Asana.`, ...taskLines(t)], "completed");
 }
 async function notifyComment(t, c){
   const ok = await sendNotice([t.assignee, t.createdBy, ...(t.followers||[]), ...(c.mentions||[])], `${(c.mentions||[]).length ? "You were mentioned on" : "New comment on"}: ${t.title}`,
@@ -638,7 +638,7 @@ function flushChange(id){
   const p = pendingChg[id]; if (!p) return; delete pendingChg[id]; clearTimeout(p.timer);
   const t = S.tasks.get(id); if (!t || t.deleted) return;
   sendNotice([t.assignee, t.createdBy, ...(t.followers||[])], `Updated: ${t.title}`,
-    [`${personName(S.me)} updated a task in Workbench:`, ...p.texts.map(x => "• " + x.charAt(0).toUpperCase() + x.slice(1)), ...taskLines(t)], "changes");
+    [`${personName(S.me)} updated a task in Not Asana:`, ...p.texts.map(x => "• " + x.charAt(0).toUpperCase() + x.slice(1)), ...taskLines(t)], "changes");
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") Object.keys(pendingChg).forEach(flushChange); });
 
@@ -649,10 +649,10 @@ async function sendReminders(){
   let sent = [];
   for (const [id, list] of byPerson){
     list.sort((a,b)=>a.due.localeCompare(b.due));
-    const lines = [`Hi ${personName(id)}, here are your Workbench tasks that need attention:`, ""];
+    const lines = [`Hi ${personName(id)}, here are your Not Asana tasks that need attention:`, ""];
     for (const t of list) lines.push(`• ${t.title} (${S.projects.get(t.projectId)?.name}) — ${dayDiff(t.due) < 0 ? "overdue, was due " : "due "}${dueLabel(t.due)}`);
-    lines.push("", `Open Workbench: ${APP_URL}`);
-    const ok = await sendNotice([id], `Workbench reminder: ${list.length} task${list.length>1?"s":""} due soon`, lines, "reminders", true);
+    lines.push("", `Open Not Asana: ${APP_URL}`);
+    const ok = await sendNotice([id], `Not Asana reminder: ${list.length} task${list.length>1?"s":""} due soon`, lines, "reminders", true);
     if (ok) sent.push(ok);
   }
   if (sent.length) toast(`Sent reminders to ${sent.join(", ")}`);
@@ -667,7 +667,7 @@ function render(){
   const keep = active && active.id && (active.tagName==="INPUT"||active.tagName==="TEXTAREA") ? {id:active.id, s:active.selectionStart, e:active.selectionEnd, v:active.value} : null;
   const scrolls = [...document.querySelectorAll("[data-keep-scroll]")].map(el=>[el.dataset.keepScroll, el.scrollTop, el.scrollLeft]);
   renderSide(); renderMain(); renderLayer();
-  try { const n = S.me ? unreadCount() : 0; document.title = (n ? "(" + n + ") " : "") + "Workbench"; } catch(_){}
+  try { const n = S.me ? unreadCount() : 0; document.title = (n ? "(" + n + ") " : "") + "Not Asana"; } catch(_){}
   for (const [k,t,l] of scrolls){ const el = document.querySelector(`[data-keep-scroll="${k}"]`); if (el){ el.scrollTop=t; el.scrollLeft=l; } }
   if (keep){ const el = document.getElementById(keep.id); if (el){ if (el.value !== keep.v && keep.id.startsWith("keep-")) el.value = keep.v; el.focus(); try{ el.setSelectionRange(keep.s, keep.e); }catch(_){} } }
   refreshProfiles();
@@ -702,7 +702,7 @@ const unreadCount = () => S.me ? activity().filter(e => relevant(e) && e.at > la
 /* ---------- sidebar ---------- */
 function renderSide(){
   const side = $("#side"); side.className = "side" + (S.navOpen ? " open" : ""); side.replaceChildren();
-  side.append(h("div",{class:"brand"}, h("span",{class:"mark"}, svg('<path d="M5 12.5l4.5 4.5L19 7.5" stroke="white"/>',16)), "Workbench"));
+  side.append(h("div",{class:"brand"}, h("span",{class:"mark"}, svg('<path d="M5 12.5l4.5 4.5L19 7.5" stroke="white"/>',16)), "Not Asana"));
   if (S.db) side.append(h("input",{class:"search",id:"keep-search",type:"search",placeholder:"Search tasks",value:S.q,"aria-label":"Search tasks",
     oninput:e=>{ const v=e.target.value; if (v && S.view!=="search") S.prevView = {view:S.view,pid:S.pid}; S.q=v; if (v) S.view="search"; else if (S.prevView){ S.view=S.prevView.view; S.pid=S.prevView.pid; } schedule(); }}));
   const nav = h("nav",{class:"nav","aria-label":"Workspace"});
@@ -733,10 +733,10 @@ const safeColor = c => COLORS.includes(c) ? c : COLORS[0];
 /* ---------- main ---------- */
 function renderMain(){
   const main = $("#main"); main.replaceChildren();
-  main.append(h("div",{class:"topbar"}, h("button",{class:"icon-btn","aria-label":"Open menu",onclick:()=>{S.navOpen=true;schedule();}}, svg(I.menu,20)), "Workbench"));
+  main.append(h("div",{class:"topbar"}, h("button",{class:"icon-btn","aria-label":"Open menu",onclick:()=>{S.navOpen=true;schedule();}}, svg(I.menu,20)), "Not Asana"));
   if (S.unavailable){
-    main.append(h("div",{class:"body"}, h("div",{class:"empty"}, h("h2",{text:"Sign in to use Workbench"}),
-      h("p",{text:"Workbench saves your team's projects in Claude. Open this page on claude.ai while signed in to see and change your tasks."}))));
+    main.append(h("div",{class:"body"}, h("div",{class:"empty"}, h("h2",{text:"Sign in to use Not Asana"}),
+      h("p",{text:"Not Asana saves your team's projects in Claude. Open this page on claude.ai while signed in to see and change your tasks."}))));
     return;
   }
   if (S.readOnly) main.append(h("div",{class:"banner",text:"You can see this workspace but not change it. Ask the owner to share it with you as an Editor."}));
@@ -1997,7 +1997,7 @@ async function exportCsv(){
     lines.push([p.name, s.name, t.title, t.assignee?personName(t.assignee):"", t.start||"", t.due||"", t.priority==="none"?"":PRI[t.priority], t.done?"Yes":"", t.recur&&t.recur!=="none"?RECUR[t.recur]:"",
       (t.tags||[]).join(", "), t.notes||"", (t.subtasks||[]).map(x=>(x.done?"[x] ":"[ ] ")+x.title).join("; "), (t.comments||[]).map(c=>personName(c.by)+": "+c.text).join(" | "),
       (t.blockedBy||[]).map(i=>S.tasks.get(i)?.title).filter(Boolean).join("; "), t.splose||""].map(esc).join(","));
-  try { await dl.save({filename:`workbench-backup-${todayStr()}.csv`, data:lines.join("\n")}); }
+  try { await dl.save({filename:`not-asana-backup-${todayStr()}.csv`, data:lines.join("\n")}); }
   catch(e){ if (e && e.code !== "declined") toast("Couldn't save the backup file."); }
 }
 

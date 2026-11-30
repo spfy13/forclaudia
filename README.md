@@ -1,4 +1,4 @@
-# Workbench
+# Not Asana
 
 A small, free task manager for a 3-person team, built to replace Asana.
 

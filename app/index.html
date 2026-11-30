@@ -254,6 +254,19 @@ details.hist summary{cursor:pointer;color:var(--muted);font-size:13px;font-weigh
 .def-add{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .def-add > *{flex:1 1 120px}
 .tbl tr.click{cursor:pointer}
+.tbl tr.drag{opacity:.4}
+.wl-hint td{height:3px;padding:0!important;background:var(--accent)}
+.handle{cursor:grab;color:var(--faint);margin-right:6px;letter-spacing:-2px}
+.wl-group{margin-bottom:8px}
+.wl-group .tbl{table-layout:fixed}
+.wl-group .tbl th:nth-child(1){width:64px}
+.wl-group .tbl th:nth-child(3){width:12%}
+.wl-group .tbl th:nth-child(4){width:11%}
+.wl-group .tbl th:nth-child(5){width:11%}
+.wl-group .tbl th:nth-child(6){width:15%}
+.wl-group .tbl th:nth-child(7){width:24%}
+.tbl td.tiny{display:table-cell}
+.wl-group .tbl td{overflow-wrap:anywhere}
 .tbl tr.click:hover td{background:var(--surface)}
 .mask{font-variant-numeric:tabular-nums;letter-spacing:.08em;color:var(--muted)}
 .quicklog{display:flex;gap:6px;flex-wrap:wrap}
@@ -1549,10 +1562,10 @@ function updWl(id, patch, text){
   return enqueue("waitlist/"+id, () => S.db.doc("waitlist/"+id).update(patch));
 }
 const wlStatus = e => e.status || "waiting";
-function wlOrder(a,b){ const pr={urgent:0,high:1,normal:2}; return (pr[a.priority]??2)-(pr[b.priority]??2) || (a.added||"").localeCompare(b.added||""); }
+function wlOrder(a,b){ if (a.rank!=null && b.rank!=null && a.rank!==b.rank) return a.rank-b.rank; if (a.rank!=null && b.rank==null) return -1; if (b.rank!=null && a.rank==null) return 1; const pr={urgent:0,high:1,normal:2}; return (pr[a.priority]??2)-(pr[b.priority]??2) || (a.added||"").localeCompare(b.added||""); }
 const wlActive = () => [...S.waitlist.values()].filter(e => WL_ACTIVE.includes(wlStatus(e))).sort(wlOrder);
 function waitLabel(added){ if (!added) return "—"; const d = -dayDiff(added); if (d < 1) return "Today"; if (d < 14) return d+" day"+(d===1?"":"s"); if (d < 70) return Math.round(d/7)+" weeks"; return Math.round(d/30.4)+" months"; }
-const lastContact = e => [...(e.log||[])].reverse().find(l => !/^(viewed|changed|updated|added)/.test(l.text));
+const lastContact = e => [...(e.log||[])].reverse().find(l => !/^(viewed|changed|updated|added|moved|imported|created|took|recorded|unticked|edited|removed)/.test(l.text));
 function wlDaysSinceBackup(){ const t = S.prefs && S.prefs.lastWlBackup; return t ? Math.floor((Date.now()-t)/86400000) : null; }
 
 function renderWaitlist(main){
@@ -1584,23 +1597,73 @@ function renderWaitlist(main){
       !S.readOnly && !S.waitlist.size ? h("div",{class:"acts"}, h("button",{class:"btn primary",onclick:()=>openModal({type:"wlNew"})}, svg(I.plus,14), "Add to waitlist")) : null));
     main.append(body); return;
   }
-  const tb = h("tbody");
-  const pos = new Map(wlActive().map((e,i)=>[e.id,i+1]));
-  for (const e of list){
-    const lc = lastContact(e);
-    tb.append(h("tr",{class:"click",tabindex:"0",onclick:()=>{S.openWl=e.id;schedule();},onkeydown:ev=>{ if(ev.key==="Enter"){S.openWl=e.id;schedule();} }},
-      h("td",{class:"num",text:pos.get(e.id)||"—"}),
-      h("td",{}, h("div",{style:"font-weight:600",text:e.name||"Unnamed"}), e.guardian ? h("div",{class:"tiny",text:"Carer: "+e.guardian}) : null,
-        e.splose && SPLOSE_RE.test(e.splose) ? h("a",{class:"tiny",style:"color:var(--accent)",href:e.splose,target:"_blank",rel:"noopener noreferrer",onclick:ev=>ev.stopPropagation()},"Open in Splose ↗") : null),
-      h("td",{text:e.service||"—"}),
-      h("td",{}, e.funding ? h("span",{class:"chip",text:WL_FUND[e.funding]||e.funding}) : "—"),
-      h("td",{}, h("span",{class:"chip "+(e.priority==="urgent"?"overdue":e.priority==="high"?"today":""),text:WL_PRI[e.priority||"normal"]})),
-      h("td",{text:waitLabel(e.added)}),
-      h("td",{}, h("span",{class:"chip "+({booked:"complete",removed:"",offered:"on_track",contacted:"tag"}[wlStatus(e)]||""),text:WL_STATUS[wlStatus(e)]})),
-      h("td",{class:"tiny",text: lc ? `${lc.text} · ${ago(lc.at)}` : "No contact yet"})));
+  const pos = wlPositions();
+  const canDrag = !S.readOnly && !S.wlQ.trim();
+  const groups = new Map();
+  for (const e of list){ const k = (e.service||"").trim() || NO_SVC; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
+  const keys = [...groups.keys()].sort((x,y) => x===NO_SVC ? 1 : y===NO_SVC ? -1 : x.localeCompare(y));
+  if (canDrag && list.length > 1) body.append(h("p",{class:"tiny",style:"margin:-4px 0 12px;display:block",text:"Drag people by the ⋮⋮ handle to change their order. Drag into another service to move them there."}));
+  for (const k of keys){
+    const rows = groups.get(k);
+    const waiting = rows.filter(e => WL_ACTIVE.includes(wlStatus(e)));
+    const oldest = waiting.map(e=>e.added).filter(Boolean).sort()[0];
+    const tb = h("tbody");
+    for (const e of rows){
+      const lc = lastContact(e);
+      const tr = h("tr",{class:"click","data-wl":e.id,draggable:canDrag?"true":null,tabindex:"0",onclick:()=>{S.openWl=e.id;schedule();},onkeydown:ev=>{ if(ev.key==="Enter"){S.openWl=e.id;schedule();} }},
+        h("td",{class:"num",style:"white-space:nowrap"}, canDrag ? h("span",{class:"handle","aria-hidden":"true",text:"⋮⋮"}) : null, String(pos.get(e.id)||"—")),
+        h("td",{}, h("div",{style:"font-weight:600",text:e.name||"Unnamed"}), e.guardian ? h("div",{class:"tiny",text:"Carer: "+e.guardian}) : null,
+          e.splose && SPLOSE_RE.test(e.splose) ? h("a",{class:"tiny",style:"color:var(--accent)",href:e.splose,target:"_blank",rel:"noopener noreferrer",onclick:ev=>ev.stopPropagation()},"Open in Splose \u2197") : null),
+        h("td",{}, e.funding ? h("span",{class:"chip",text:WL_FUND[e.funding]||e.funding}) : "—"),
+        h("td",{}, h("span",{class:"chip "+(e.priority==="urgent"?"overdue":e.priority==="high"?"today":""),text:WL_PRI[e.priority||"normal"]})),
+        h("td",{text:waitLabel(e.added)}),
+        h("td",{}, h("span",{class:"chip "+({booked:"complete",removed:"",offered:"on_track",contacted:"tag"}[wlStatus(e)]||""),text:WL_STATUS[wlStatus(e)]})),
+        h("td",{class:"tiny",text: lc ? `${lc.text} \u00b7 ${ago(lc.at)}` : "No contact yet"}));
+      if (canDrag){
+        tr.addEventListener("dragstart", ev => { S.wlDrag = e.id; tr.classList.add("drag"); try{ ev.dataTransfer.setData("text/plain", e.id); ev.dataTransfer.effectAllowed="move"; }catch(_){} });
+        tr.addEventListener("dragend", () => { S.wlDrag = null; tr.classList.remove("drag"); document.querySelectorAll(".wl-hint").forEach(x=>x.remove()); });
+      }
+      tb.append(tr);
+    }
+    if (canDrag) wlDropZone(tb, k);
+    body.append(h("div",{class:"wl-group"},
+      h("h2",{class:"sec-title"}, k, h("span",{class:"tiny",style:"margin-left:10px;font-family:var(--f-body);font-weight:400",text:`${waiting.length} waiting${oldest ? ` \u00b7 longest ${waitLabel(oldest)}` : ""}${rows.length>waiting.length ? ` \u00b7 ${rows.length-waiting.length} past` : ""}`})),
+      h("div",{class:"tbl-wrap"}, h("table",{class:"tbl"}, h("thead",{}, h("tr",{}, ["#","Client","Funding","Priority","Waiting","Status","Last contact"].map(x=>h("th",{class:x==="#"?"num":"",text:x})))), tb))));
   }
-  body.append(h("div",{class:"tbl-wrap"}, h("table",{class:"tbl"}, h("thead",{}, h("tr",{}, ["#","Client","Service","Funding","Priority","Waiting","Status","Last contact"].map(x=>h("th",{class:x==="#"?"num":"",text:x})))), tb)));
   main.append(body);
+}
+const NO_SVC = "No service chosen";
+function wlPositions(){
+  const pos = new Map(), count = {};
+  for (const e of wlActive()){ const k = (e.service||"").trim(); count[k] = (count[k]||0) + 1; pos.set(e.id, count[k]); }
+  return pos;
+}
+function wlIdx(tb, y){
+  const items = [...tb.querySelectorAll("tr[data-wl]")].filter(r => r.dataset.wl !== S.wlDrag);
+  for (let i=0;i<items.length;i++){ const r = items[i].getBoundingClientRect(); if (y < r.top + r.height/2) return {i, before:items[i]}; }
+  return {i:items.length, before:null};
+}
+function wlReorder(ids){ ids.forEach((id, i) => { const e = S.waitlist.get(id); const r = (i+1)*1024; if (e && e.rank !== r) updWl(id, {rank:r}); }); }
+function wlDropZone(tb, groupKey){
+  tb.addEventListener("dragover", ev => { if (!S.wlDrag) return; ev.preventDefault(); document.querySelectorAll(".wl-hint").forEach(x=>x.remove());
+    const {before} = wlIdx(tb, ev.clientY); const hint = h("tr",{class:"wl-hint"}, h("td",{colspan:"7"})); before ? tb.insertBefore(hint, before) : tb.append(hint); });
+  tb.addEventListener("dragleave", ev => { if (!tb.contains(ev.relatedTarget)) tb.querySelectorAll(".wl-hint").forEach(x=>x.remove()); });
+  tb.addEventListener("drop", ev => {
+    ev.preventDefault(); const id = S.wlDrag; S.wlDrag = null; if (!id) return;
+    const {i} = wlIdx(tb, ev.clientY);
+    const ids = [...tb.querySelectorAll("tr[data-wl]")].map(r => r.dataset.wl).filter(x => x !== id);
+    ids.splice(i, 0, id);
+    const e = S.waitlist.get(id); const svc = groupKey === NO_SVC ? "" : groupKey;
+    if (e && (e.service||"").trim() !== svc) updWl(id, {service:svc}, `moved them to ${svc || "no service"}`);
+    wlReorder(ids);
+  });
+}
+function wlMove(e, dir){
+  const svc = (e.service||"").trim();
+  const ids = wlActive().filter(x => (x.service||"").trim() === svc).map(x => x.id);
+  const i = ids.indexOf(e.id), j = i + dir;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]]; wlReorder(ids);
 }
 
 function wlDrawer(e){
@@ -1609,6 +1672,8 @@ function wlDrawer(e){
   const st = h("select",{class:"sel",id:"wl-d-st",disabled:ro,onchange:ev=>{ const v=ev.target.value; if (v==="removed"){ ev.target.value=wlStatus(e); openModal({type:"wlRemove",id:e.id}); return; } updWl(e.id,{status:v},`changed status to ${WL_STATUS[v]}`); }}, Object.entries(WL_STATUS).map(([k,v])=>h("option",{value:k,text:v})));
   st.value = wlStatus(e);
   d.append(h("div",{class:"d-head"}, st, h("span",{class:"spacer"}),
+    !ro && WL_ACTIVE.includes(wlStatus(e)) ? h("button",{class:"icon-btn",title:"Move up the list","aria-label":"Move up the list",onclick:()=>wlMove(e,-1)}, svg(I.up,14)) : null,
+    !ro && WL_ACTIVE.includes(wlStatus(e)) ? h("button",{class:"icon-btn",title:"Move down the list","aria-label":"Move down the list",onclick:()=>wlMove(e,1)}, svg(I.down,14)) : null,
     !ro ? h("button",{class:"btn sm",onclick:()=>openModal({type:"wlTask",id:e.id})}, "Create a task") : null,
     h("button",{class:"icon-btn",title:"Close","aria-label":"Close",onclick:()=>{S.openWl=null;schedule();}}, svg(I.x))));
   const b = h("div",{class:"d-body"});
@@ -1647,9 +1712,9 @@ async function exportWaitlist(){
   const dl = await window.claude?.use?.("downloads");
   if (!dl){ toast("Downloads aren't available here. Open this page in a browser on claude.ai."); return; }
   const esc = v => { v = v==null ? "" : String(v); if (/^[=+\-@]/.test(v)) v = "'" + v; return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g,'""') + '"' : v; };
-  const rows = [["Position","Client","Parent / carer","Phone","Email","Date of birth","Service","Funding","Priority","Availability","Referred by","Date added","Status","Removed because","Privacy notice given","Splose link","Notes","Contact log"].join(",")];
-  const pos = new Map(wlActive().map((e,i)=>[e.id,i+1]));
-  for (const e of [...S.waitlist.values()].sort((a,b)=>(pos.get(a.id)||9999)-(pos.get(b.id)||9999) || wlOrder(a,b)))
+  const rows = [["Position in service","Client","Parent / carer","Phone","Email","Date of birth","Service","Funding","Priority","Availability","Referred by","Date added","Status","Removed because","Privacy notice given","Splose link","Notes","Contact log"].join(",")];
+  const pos = wlPositions();
+  for (const e of [...S.waitlist.values()].sort((a,b)=>(a.service||"~").localeCompare(b.service||"~") || (pos.get(a.id)||9999)-(pos.get(b.id)||9999) || wlOrder(a,b)))
     rows.push([pos.get(e.id)||"", e.name, e.guardian, e.phone, e.email, e.dob, e.service, WL_FUND[e.funding]||"", WL_PRI[e.priority||"normal"], e.availability, e.referral, e.added,
       WL_STATUS[wlStatus(e)], e.removedReason||"", e.notified?"Yes":"No", e.splose||"", e.notes, (e.log||[]).map(l=>`${new Date(l.at).toISOString().slice(0,16).replace("T"," ")} ${personName(l.by)}: ${l.text}`).join(" | ")].map(esc).join(","));
   try {

@@ -289,6 +289,7 @@ const PRI = {none:"No priority",low:"Low",medium:"Medium",high:"High"};
 const STATUS = {on_track:"On track",at_risk:"At risk",off_track:"Off track",complete:"Complete"};
 const RECUR = {none:"Doesn't repeat",daily:"Every day",weekdays:"Every weekday",weekly:"Every week",biweekly:"Every 2 weeks",monthly:"Every month"};
 const NOTIFY = {assigned:"A task is assigned to me", comments:"Comments and @mentions on my tasks", changes:"Changes to tasks I'm assigned to, created or follow", completed:"Tasks I follow are completed", reminders:"Due-date reminders"};
+const EMAIL_ON = false; // email notifications switched off: no patient details leave Workbench by email
 const EMAIL_RE = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/;
 const S = {
   db:null, user:null, assets:null, me:null, readOnly:false, unavailable:false, slow:false, confirmed:{},
@@ -540,6 +541,7 @@ function taskLines(t){
 }
 const clean = x => String(x||"").replace(/[\r\n]+/g," ").slice(0,150);
 async function sendNotice(ids, subject, lines, kind, includeMe){
+  if (!EMAIL_ON) return false;
   const rc = [...new Set(ids)].filter(i => i && (includeMe || i !== S.me)).map(i => [i, S.members.get(i)])
     .filter(([,m]) => m && m.email && EMAIL_RE.test(m.email) && (!kind || (m.notify||{})[kind] !== false));
   if (!rc.length || S.mailOff) return false;
@@ -617,6 +619,7 @@ function render(){
   const keep = active && active.id && (active.tagName==="INPUT"||active.tagName==="TEXTAREA") ? {id:active.id, s:active.selectionStart, e:active.selectionEnd, v:active.value} : null;
   const scrolls = [...document.querySelectorAll("[data-keep-scroll]")].map(el=>[el.dataset.keepScroll, el.scrollTop, el.scrollLeft]);
   renderSide(); renderMain(); renderLayer();
+  try { const n = S.me ? unreadCount() : 0; document.title = (n ? "(" + n + ") " : "") + "Workbench"; } catch(_){}
   for (const [k,t,l] of scrolls){ const el = document.querySelector(`[data-keep-scroll="${k}"]`); if (el){ el.scrollTop=t; el.scrollLeft=l; } }
   if (keep){ const el = document.getElementById(keep.id); if (el){ if (el.value !== keep.v && keep.id.startsWith("keep-")) el.value = keep.v; el.focus(); try{ el.setSelectionRange(keep.s, keep.e); }catch(_){} } }
   refreshProfiles();
@@ -1015,7 +1018,7 @@ function renderInbox(main){
 /* ---------- reports ---------- */
 function renderReports(main){
   main.append(pageHead("Reports", "Project health and who's working on what.",
-    !S.readOnly ? h("button",{class:"btn",onclick:()=>openModal({type:"remind"})}, "Email due-date reminders") : null));
+    !S.readOnly && EMAIL_ON ? h("button",{class:"btn",onclick:()=>openModal({type:"remind"})}, "Email due-date reminders") : null));
   const body = h("div",{class:"body"});
   const tasks = liveTasks(); const week = Date.now() - 7*86400000;
   body.append(h("h2",{class:"sec-title",text:"Projects"}));
@@ -1208,7 +1211,7 @@ function drawer(t){
   if (!atts.length) ab.append(h("p",{class:"tiny",style:"margin:0",text: S.assets ? "Attach images, PDFs, videos or text files up to 20 MB." : "No files."}));
   b.append(ab);
   // followers
-  const fb = h("div",{class:"blk"}, h("h4",{text:"Followers"}), h("p",{class:"tiny",style:"margin:0 0 6px",text:"Followers get emails about comments and completion, and see updates in their inbox."}));
+  const fb = h("div",{class:"blk"}, h("h4",{text:"Followers"}), h("p",{class:"tiny",style:"margin:0 0 6px",text:"Followers see comments, changes and completion of this task in their Inbox."}));
   const ppl = h("div",{class:"people"});
   for (const id of t.followers||[]) ppl.append(h("span",{class:"person"}, avatar(id), personName(id), !ro ? h("button",{class:"icon-btn","aria-label":"Remove follower",onclick:()=>updTask(t.id,{followers:(t.followers||[]).filter(x=>x!==id)},{silent:true,noRules:true})}, svg(I.x,10)) : null));
   if (!ro){ const others = teamList().filter(i => !(t.followers||[]).includes(i));
@@ -1242,7 +1245,7 @@ function drawer(t){
 }
 const fmtSize = n => !n ? "" : n < 1024 ? n+" B" : n < 1048576 ? Math.round(n/1024)+" KB" : (n/1048576).toFixed(1)+" MB";
 function emailHint(id){
-  if (!id || id === S.me) return null;
+  if (!EMAIL_ON || !id || id === S.me) return null;
   const m = S.members.get(id);
   return h("span",{class:"tiny",text: m?.email && (m.notify||{}).assigned !== false ? "They get an email when you assign them a task." : `${personName(id)} hasn't turned on assignment emails.`});
 }
@@ -1335,14 +1338,14 @@ function modal(m){
     const save = () => {
       const v = m.v.trim(), e2 = m.em.trim();
       if (e2 && !EMAIL_RE.test(e2)){ m.err = "That email address doesn't look right. Check it and try again."; schedule(); return; }
-      const body = {...mine, nickname:v, email:e2, notify:m.nt}; S.modal=null; S.members.set(S.me, body); schedule();
+      const body = {...mine, nickname:v, email:EMAIL_ON ? e2 : "", notify:m.nt}; S.modal=null; S.members.set(S.me, body); schedule();
       enqueue("members/"+S.me, ()=>S.db.doc("members/"+S.me).set(body)).then(()=>toast("Profile saved"));
     };
     [inp, em].forEach(x => x.addEventListener("keydown", e=>{ if(e.key==="Enter") save(); }));
     box.append(h("h2",{text:"Your profile"}),
       h("div",{class:"field"}, h("label",{for:"keep-m-nick",text:"Display name"}), inp, h("span",{class:"tiny",text:"How teammates see you, and what they type after @ to mention you. Leave blank to use your Claude account name."})),
-      h("div",{class:"field"}, h("label",{for:"keep-m-email",text:"Email for notifications"}), em, h("span",{class:"tiny",text:"Your teammates can see this address. Leave blank to turn all emails off."})),
-      h("div",{class:"field"}, h("label",{text:"Email me when"}), h("div",{class:"checks"}, Object.entries(NOTIFY).map(([k,v]) => h("label",{}, h("input",{type:"checkbox",id:"nt-"+k,checked:m.nt[k]!==false,onchange:e=>{m.nt[k]=e.target.checked;}}), v)))),
+      EMAIL_ON && h("div",{class:"field"}, h("label",{for:"keep-m-email",text:"Email for notifications"}), em, h("span",{class:"tiny",text:"Your teammates can see this address. Leave blank to turn all emails off."})),
+      EMAIL_ON && h("div",{class:"field"}, h("label",{text:"Email me when"}), h("div",{class:"checks"}, Object.entries(NOTIFY).map(([k,v]) => h("label",{}, h("input",{type:"checkbox",id:"nt-"+k,checked:m.nt[k]!==false,onchange:e=>{m.nt[k]=e.target.checked;}}), v)))),
       m.err ? h("p",{style:"color:var(--bad);font-size:13px",text:m.err}) : null,
       h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",onclick:save},"Save")));
   } else if (m.type==="remind"){
@@ -1404,7 +1407,7 @@ function settingsModal(box, m, cancel){
     const secSel = r.when==="moved" ? (()=>{ const s = h("select",{class:"inp",id:"nr-sec",onchange:e=>{r.section=e.target.value;}}, p.sections.map(s=>h("option",{value:s.id,text:s.name}))); s.value = r.section; return s; })() : null;
     const act = h("select",{class:"inp",id:"nr-act",onchange:e=>{r.action=e.target.value;r.value="";schedule();}},
       r.when==="moved" ? h("option",{value:"complete",text:"Mark it complete"}) : null, h("option",{value:"assign",text:"Assign it to…"}), h("option",{value:"priority",text:"Set priority to…"}),
-      r.when==="completed" ? h("option",{value:"move",text:"Move it to section…"}) : null, h("option",{value:"email",text:"Email someone…"}));
+      r.when==="completed" ? h("option",{value:"move",text:"Move it to section…"}) : null, EMAIL_ON ? h("option",{value:"email",text:"Email someone…"}) : null);
     if (r.when==="completed" && r.action==="complete") r.action = "move";
     act.value = r.action;
     let val = null;

@@ -10,5 +10,5 @@ drag and drop, assignees, start and due dates, priorities, tags, custom fields,
 subtasks, dependencies, recurring tasks, followers, comments with @mentions,
 file attachments, task history, inbox, search, project rules (automation),
 project templates, reports (project status and workload), trash with restore,
-email notifications via the Gmail connector, Asana CSV import and CSV backup.
+Asana CSV import and CSV backup.
 Data is stored in the artifact's shared database.

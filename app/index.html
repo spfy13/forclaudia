@@ -1596,7 +1596,9 @@ function wlDaysSinceBackup(){ const t = S.prefs && S.prefs.lastWlBackup; return 
 function renderWaitlist(main){
   const active = wlActive();
   main.append(pageHead("Waitlist", `${active.length} waiting${active.length ? ` · longest wait ${waitLabel(active.map(e=>e.added).filter(Boolean).sort()[0])}` : ""}`,
-    h("div",{style:"display:flex;gap:8px;flex-wrap:wrap"}, h("button",{class:"btn",onclick:exportWaitlist}, svg(I.dl,14), "Download waitlist backup"),
+    h("div",{style:"display:flex;gap:8px;flex-wrap:wrap"}, wlAllGroups().length ? (() => { const ak = wlAllGroups(); const closed = ak.every(k => S.wlCollapsed.has(k));
+      return h("button",{class:"btn",onclick:()=>{ S.wlCollapsed = closed ? new Set() : new Set(ak); saveCollapsed(); schedule(); }}, svg(closed ? '<path d="M7 10l5 5 5-5M7 4l5 5 5-5"/>' : '<path d="M7 14l5-5 5 5M7 20l5-5 5 5"/>',14), closed ? "Expand all" : "Collapse all"); })() : null,
+      h("button",{class:"btn",onclick:exportWaitlist}, svg(I.dl,14), "Download waitlist backup"),
       !S.readOnly ? h("button",{class:"btn",onclick:()=>openModal({type:"wlImportStart"})}, svg(I.up,14), "Import from Asana") : null,
       !S.readOnly ? h("button",{class:"btn primary",onclick:()=>openModal({type:"wlNew"})}, svg(I.plus,14), "Add to waitlist") : null)));
   const since = wlDaysSinceBackup();
@@ -1609,9 +1611,7 @@ function renderWaitlist(main){
   const sv = h("select",{class:"sel",id:"wl-sv","aria-label":"Service",onchange:e=>{S.wlService=e.target.value;schedule();}}, h("option",{value:"all",text:"Any service"}), services.map(s=>h("option",{value:s,text:s})));
   sv.value = services.includes(S.wlService) ? S.wlService : "all";
   const q = h("input",{class:"sel",id:"keep-wlq",type:"search",placeholder:"Search names",value:S.wlQ,oninput:e=>{S.wlQ=e.target.value;schedule();}});
-  const ak = wlAllGroups(); const allClosed = ak.length && ak.every(k => S.wlCollapsed.has(k));
-  body.append(h("div",{class:"toolbar",style:"border:0;padding-bottom:12px"}, st, sv, q, h("span",{class:"spacer"}),
-    ak.length > 1 ? h("button",{class:"btn sm",onclick:()=>{ S.wlCollapsed = allClosed ? new Set() : new Set(ak); saveCollapsed(); schedule(); }}, allClosed ? "Expand all" : "Collapse all") : null));
+  body.append(h("div",{class:"toolbar",style:"border:0;padding-bottom:12px"}, st, sv, q));
   const qq = S.wlQ.trim().toLowerCase();
   let list = [...S.waitlist.values()].filter(e => S.wlStatus==="all" || (S.wlStatus==="active" ? WL_ACTIVE.includes(wlStatus(e)) : wlStatus(e)===S.wlStatus))
     .filter(e => S.wlService==="all" || e.service===S.wlService)
@@ -1639,7 +1639,7 @@ function renderWaitlist(main){
       const lc = lastContact(e);
       const tr = h("tr",{class:"click","data-wl":e.id,tabindex:"0",onclick:()=>{ if (tr._skipClick){ tr._skipClick=false; return; } S.openWl=e.id;schedule();},onkeydown:ev=>{ if(ev.key==="Enter"){S.openWl=e.id;schedule();} }},
         h("td",{class:"num",style:"white-space:nowrap"}, canDrag ? h("span",{class:"handle","aria-hidden":"true",text:"⋮⋮"}) : null, String(pos.get(e.id)||"—")),
-        h("td",{}, h("div",{style:"font-weight:600",text:e.name||"Unnamed"}), e.guardian ? h("div",{class:"tiny",text:"Carer: "+e.guardian}) : null,
+        h("td",{}, h("div",{style:"font-weight:600",text:e.name||"Unnamed"}), e.guardian || e.dob ? h("div",{class:"tiny",text:[ageLabel(e.dob), e.guardian ? "Carer: "+e.guardian : ""].filter(Boolean).join(" \u00b7 ")}) : null,
           e.splose && SPLOSE_RE.test(e.splose) ? h("a",{class:"tiny",style:"color:var(--accent)",href:e.splose,target:"_blank",rel:"noopener noreferrer",onclick:ev=>ev.stopPropagation()},"Open in Splose \u2197") : null),
         h("td",{}, e.funding ? h("span",{class:"chip",text:WL_FUND[e.funding]||e.funding}) : "—"),
         h("td",{}, h("span",{class:"chip "+(e.priority==="urgent"?"overdue":e.priority==="high"?"today":""),text:WL_PRI[e.priority||"normal"]})),
@@ -1666,6 +1666,26 @@ function renderWaitlist(main){
   main.append(body);
 }
 const NO_SVC = "No service chosen";
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+function ageLabel(dob){
+  const m = /^(\d{4})-(\d{2})/.exec(dob||""); if (!m) return "";
+  const now = new Date(); let months = (now.getFullYear() - +m[1]) * 12 + (now.getMonth() + 1 - +m[2]);
+  if (months < 0) return "";
+  if (months < 24) return `Age ${Math.floor(months/12) ? Math.floor(months/12) + " yr " : ""}${months % 12} mo`;
+  return `Age ${Math.floor(months/12)}`;
+}
+function birthMonthCtl(e, ro){
+  const cur = /^(\d{4})-(\d{2})/.exec(e.dob||"");
+  const st = {y: cur ? cur[1] : "", m: cur ? cur[2] : ""};
+  const save = () => { const v = st.y && st.m ? `${st.y}-${st.m}` : ""; if (v === (e.dob||"").slice(0,7)) return; if ((st.y && !st.m) || (!st.y && st.m)) return; updWl(e.id, {dob:v}, v ? "changed the birth month" : "removed the birth month"); };
+  const ms = h("select",{class:"sel",id:`wl-dobm-${e.id}`,"aria-label":"Birth month",disabled:ro,style:"width:auto",onchange:ev=>{ st.m = ev.target.value; save(); }}, h("option",{value:"",text:"Month"}), MONTHS.map((n,i)=>h("option",{value:String(i+1).padStart(2,"0"),text:n})));
+  ms.value = st.m;
+  const thisYear = new Date().getFullYear();
+  const years = []; for (let y = thisYear; y >= thisYear - 100; y--) years.push(String(y));
+  const ys = h("select",{class:"sel",id:`wl-doby-${e.id}`,"aria-label":"Birth year",disabled:ro,style:"width:auto",onchange:ev=>{ st.y = ev.target.value; save(); }}, h("option",{value:"",text:"Year"}), years.map(y=>h("option",{value:y,text:y})));
+  ys.value = st.y;
+  return [h("label",{for:ms.id,text:"Birth month"}), h("div",{class:"inline"}, ms, ys, e.dob ? h("span",{class:"tiny",text:ageLabel(e.dob)}) : null)];
+}
 function wlServiceOptions(current){ return [...new Set([...wlAllGroups().filter(k => k !== NO_SVC), ...WL_SERVICES, ...(current ? [current] : [])])]; }
 function wlGroupKeys(keysIter){
   const order = (S.wlSettings && S.wlSettings.groupOrder) || [];
@@ -1808,7 +1828,7 @@ function wlDrawer(e){
   svc.value = e.service||"";
   b.append(h("datalist",{id:"wl-services"}, WL_SERVICES.map(s=>h("option",{value:s}))));
   b.append(h("div",{class:"fields"},
-    ...txt("guardian","Parent / carer"), ...secret("phone","Phone","tel"), ...secret("email","Email","email"), ...txt("dob","Date of birth","date"),
+    ...txt("guardian","Parent / carer"), ...secret("phone","Phone","tel"), ...secret("email","Email","email"), ...birthMonthCtl(e, ro),
     h("label",{for:svc.id,text:"Service"}), svc, ...sel("funding","Funding",{"":"—",...WL_FUND},""), ...sel("priority","Priority",WL_PRI,"normal"),
     ...txt("availability","Availability"), ...txt("referral","Referred by"),
     h("label",{for:"keep-wlsp-"+e.id,text:"Splose"}), sploseCtl("keep-wlsp-"+e.id, e.splose, ro, v=>updWl(e.id,{splose:v}, v ? "added a Splose link" : "removed the Splose link")), ...txt("added","Date added","date"),
@@ -1832,10 +1852,10 @@ async function exportWaitlist(){
   const dl = await window.claude?.use?.("downloads");
   if (!dl){ toast("Downloads aren't available here. Open this page in a browser on claude.ai."); return; }
   const esc = v => { v = v==null ? "" : String(v); if (/^[=+\-@]/.test(v)) v = "'" + v; return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g,'""') + '"' : v; };
-  const rows = [["Position in service","Client","Parent / carer","Phone","Email","Date of birth","Service","Funding","Priority","Availability","Referred by","Date added","Status","Removed because","Privacy notice given","Splose link","Notes","Contact log"].join(",")];
+  const rows = [["Position in service","Client","Parent / carer","Phone","Email","Birth month","Service","Funding","Priority","Availability","Referred by","Date added","Status","Removed because","Privacy notice given","Splose link","Notes","Contact log"].join(",")];
   const pos = wlPositions();
   for (const e of [...S.waitlist.values()].sort((a,b)=>(a.service||"~").localeCompare(b.service||"~") || (pos.get(a.id)||9999)-(pos.get(b.id)||9999) || wlOrder(a,b)))
-    rows.push([pos.get(e.id)||"", e.name, e.guardian, e.phone, e.email, e.dob, e.service, WL_FUND[e.funding]||"", WL_PRI[e.priority||"normal"], e.availability, e.referral, e.added,
+    rows.push([pos.get(e.id)||"", e.name, e.guardian, e.phone, e.email, (e.dob||"").slice(0,7), e.service, WL_FUND[e.funding]||"", WL_PRI[e.priority||"normal"], e.availability, e.referral, e.added,
       WL_STATUS[wlStatus(e)], e.removedReason||"", e.notified?"Yes":"No", e.splose||"", e.notes, (e.log||[]).map(l=>`${new Date(l.at).toISOString().slice(0,16).replace("T"," ")} ${personName(l.by)}: ${l.text}`).join(" | ")].map(esc).join(","));
   try {
     await dl.save({filename:`waitlist-backup-${todayStr()}.csv`, data:rows.join("\n")});
@@ -1918,7 +1938,7 @@ $("#csv-file").addEventListener("change", async e => {
 });
 
 /* ---------- waitlist import from an Asana CSV ---------- */
-const WL_MAP_FIELDS = {name:"Client name *", guardian:"Parent / carer", phone:"Phone", email:"Email", dob:"Date of birth", service:"Service needed", funding:"Funding",
+const WL_MAP_FIELDS = {name:"Client name *", guardian:"Parent / carer", phone:"Phone", email:"Email", dob:"Date of birth (only month and year are kept)", service:"Service needed", funding:"Funding",
   priority:"Priority", availability:"Availability", referral:"Referred by", added:"Date added", notes:"Notes", completed:"Completed (marks as taken off the list)"};
 const WL_GUESS = {name:["name","client","client name","task name","task","title"], guardian:["parent","carer","guardian","parent/carer","parent name"], phone:["phone","mobile","phone number","contact number","mob"],
   email:["email","email address","contact email"], dob:["dob","date of birth","birth date","birthday"], service:["service","service needed","section/column","section","column","type"],
@@ -1973,7 +1993,7 @@ async function runWlImport(m){
     const pr = get(r,"priority").toLowerCase();
     const priority = /urgent/.test(pr) ? "urgent" : /high/.test(pr) ? "high" : "normal";
     const done = !!get(r,"completed");
-    todo.push({name, guardian:get(r,"guardian"), phone, email, dob:toYmd(get(r,"dob")), service:get(r,"service"), funding, priority,
+    todo.push({name, guardian:get(r,"guardian"), phone, email, dob:toYmd(get(r,"dob")).slice(0,7), service:get(r,"service"), funding, priority,
       availability:get(r,"availability"), referral:get(r,"referral"), added:toYmd(get(r,"added")) || todayStr(), notes:notes.slice(0,5000), notified:false,
       status: done ? "removed" : "waiting", removedReason: done ? "Completed in Asana" : null,
       log:[{by:S.me, at:Date.now(), text:"imported them from Asana"}], createdBy:S.me, createdAt:Date.now(), updatedAt:Date.now()});

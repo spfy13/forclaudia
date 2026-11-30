@@ -257,7 +257,12 @@ details.hist summary{cursor:pointer;color:var(--muted);font-size:13px;font-weigh
 .tbl tr.drag{opacity:.4}
 .wl-hint td{height:3px;padding:0!important;background:var(--accent)}
 .handle{cursor:grab;color:var(--faint);margin-right:6px;letter-spacing:-2px}
-.wl-group{margin-bottom:8px}
+.wl-group{margin-bottom:10px}
+.wl-group.closed{margin-bottom:0;border-bottom:1px solid var(--line)}
+.wl-head{display:flex;align-items:center;gap:4px;padding:8px 0 6px}
+.wl-toggle{border:0;background:none;padding:2px 4px 2px 0;display:flex;align-items:center;gap:8px;text-align:left;color:var(--fg);flex-wrap:wrap;min-width:0}
+.wl-toggle:hover .wl-name{color:var(--accent)}
+.wl-name{font-family:var(--f-display);font-size:17px;font-weight:600}
 .wl-group .tbl{table-layout:fixed}
 .wl-group .tbl th:nth-child(1){width:64px}
 .wl-group .tbl th:nth-child(3){width:12%}
@@ -325,7 +330,7 @@ const S = {
   projects:new Map(), tasks:new Map(), members:new Map(), profiles:{}, profSig:"", prefs:null,
   view:"my", pid:null, layout:"list", status:"open", who:"all", tag:"all", showDone:false, q:"", prevView:null,
   openTask:null, modal:null, navOpen:false, drag:null, toast:null, loaded:{projects:false,tasks:false},
-  myPid:null, cal:null, waitlist:new Map(), wlStatus:"active", wlService:"all", wlQ:"", openWl:null, wlReveal:new Set(), tlStart:null, inboxAll:false, inboxSince:null, mailOff:false
+  myPid:null, cal:null, waitlist:new Map(), wlStatus:"active", wlService:"all", wlQ:"", openWl:null, wlReveal:new Set(), wlCollapsed:new Set(), wlSettings:null, tlStart:null, inboxAll:false, inboxSince:null, mailOff:false
 };
 const $ = (s, r=document) => r.querySelector(s);
 const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,8);
@@ -1584,7 +1589,9 @@ function renderWaitlist(main){
   const sv = h("select",{class:"sel",id:"wl-sv","aria-label":"Service",onchange:e=>{S.wlService=e.target.value;schedule();}}, h("option",{value:"all",text:"Any service"}), services.map(s=>h("option",{value:s,text:s})));
   sv.value = services.includes(S.wlService) ? S.wlService : "all";
   const q = h("input",{class:"sel",id:"keep-wlq",type:"search",placeholder:"Search names",value:S.wlQ,oninput:e=>{S.wlQ=e.target.value;schedule();}});
-  body.append(h("div",{class:"toolbar",style:"border:0;padding-bottom:12px"}, st, sv, q));
+  const ak = wlAllGroups(); const allClosed = ak.length && ak.every(k => S.wlCollapsed.has(k));
+  body.append(h("div",{class:"toolbar",style:"border:0;padding-bottom:12px"}, st, sv, q, h("span",{class:"spacer"}),
+    ak.length > 1 ? h("button",{class:"btn sm",onclick:()=>{ S.wlCollapsed = allClosed ? new Set() : new Set(ak); saveCollapsed(); schedule(); }}, allClosed ? "Expand all" : "Collapse all") : null));
   const qq = S.wlQ.trim().toLowerCase();
   let list = [...S.waitlist.values()].filter(e => S.wlStatus==="all" || (S.wlStatus==="active" ? WL_ACTIVE.includes(wlStatus(e)) : wlStatus(e)===S.wlStatus))
     .filter(e => S.wlService==="all" || e.service===S.wlService)
@@ -1601,7 +1608,7 @@ function renderWaitlist(main){
   const canDrag = !S.readOnly && !S.wlQ.trim();
   const groups = new Map();
   for (const e of list){ const k = (e.service||"").trim() || NO_SVC; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
-  const keys = [...groups.keys()].sort((x,y) => x===NO_SVC ? 1 : y===NO_SVC ? -1 : x.localeCompare(y));
+  const keys = wlGroupKeys(groups.keys()); const allKeys = wlAllGroups();
   if (canDrag && list.length > 1) body.append(h("p",{class:"tiny",style:"margin:-4px 0 12px;display:block",text:"Drag people by the ⋮⋮ handle to change their order. Drag into another service to move them there."}));
   for (const k of keys){
     const rows = groups.get(k);
@@ -1626,13 +1633,36 @@ function renderWaitlist(main){
       tb.append(tr);
     }
     if (canDrag) wlDropZone(tb, k);
-    body.append(h("div",{class:"wl-group"},
-      h("h2",{class:"sec-title"}, k, h("span",{class:"tiny",style:"margin-left:10px;font-family:var(--f-body);font-weight:400",text:`${waiting.length} waiting${oldest ? ` \u00b7 longest ${waitLabel(oldest)}` : ""}${rows.length>waiting.length ? ` \u00b7 ${rows.length-waiting.length} past` : ""}`})),
-      h("div",{class:"tbl-wrap"}, h("table",{class:"tbl"}, h("thead",{}, h("tr",{}, ["#","Client","Funding","Priority","Waiting","Status","Last contact"].map(x=>h("th",{class:x==="#"?"num":"",text:x})))), tb))));
+    const collapsed = S.wlCollapsed.has(k); const gi = allKeys.indexOf(k);
+    const meta = `${waiting.length} waiting${oldest ? ` \u00b7 longest ${waitLabel(oldest)}` : ""}${rows.length>waiting.length ? ` \u00b7 ${rows.length-waiting.length} past` : ""}`;
+    body.append(h("div",{class:"wl-group"+(collapsed?" closed":"")},
+      h("div",{class:"wl-head"},
+        h("button",{class:"wl-toggle","aria-expanded":collapsed?"false":"true",title:collapsed?"Expand":"Collapse",onclick:()=>toggleGroup(k)},
+          svg(collapsed ? '<path d="M9 6l6 6-6 6"/>' : '<path d="M6 9l6 6 6-6"/>', 16), h("span",{class:"wl-name",text:k}), h("span",{class:"tiny",text:meta})),
+        h("span",{class:"spacer"}),
+        !S.readOnly && gi>0 ? h("button",{class:"icon-btn",title:"Move this group up","aria-label":`Move ${k} up`,onclick:()=>moveGroup(k,-1)}, svg(I.up,14)) : null,
+        !S.readOnly && gi>=0 && gi<allKeys.length-1 ? h("button",{class:"icon-btn",title:"Move this group down","aria-label":`Move ${k} down`,onclick:()=>moveGroup(k,1)}, svg(I.down,14)) : null),
+      collapsed ? null : h("div",{class:"tbl-wrap"}, h("table",{class:"tbl"}, h("thead",{}, h("tr",{}, ["#","Client","Funding","Priority","Waiting","Status","Last contact"].map(x=>h("th",{class:x==="#"?"num":"",text:x})))), tb))));
   }
   main.append(body);
 }
 const NO_SVC = "No service chosen";
+function wlGroupKeys(keysIter){
+  const order = (S.wlSettings && S.wlSettings.groupOrder) || [];
+  return [...keysIter].sort((x,y) => { const ix = order.indexOf(x), iy = order.indexOf(y);
+    if (ix>=0 && iy>=0) return ix-iy; if (ix>=0) return -1; if (iy>=0) return 1;
+    return x===NO_SVC ? 1 : y===NO_SVC ? -1 : x.localeCompare(y); });
+}
+function wlAllGroups(){ return wlGroupKeys(new Set([...S.waitlist.values()].map(e => (e.service||"").trim() || NO_SVC))); }
+function moveGroup(k, dir){
+  const keys = wlAllGroups(); const i = keys.indexOf(k), j = i + dir;
+  if (i < 0 || j < 0 || j >= keys.length || S.readOnly) return;
+  [keys[i], keys[j]] = [keys[j], keys[i]];
+  S.wlSettings = {...(S.wlSettings||{}), groupOrder:keys}; schedule();
+  enqueue("settings/waitlist", () => S.db.doc("settings/waitlist").set(S.wlSettings));
+}
+function saveCollapsed(){ try{ localStorage.setItem("wl-collapsed", JSON.stringify([...S.wlCollapsed])); }catch(_){} }
+function toggleGroup(k){ if (S.wlCollapsed.has(k)) S.wlCollapsed.delete(k); else S.wlCollapsed.add(k); saveCollapsed(); schedule(); }
 function wlPositions(){
   const pos = new Map(), count = {};
   for (const e of wlActive()){ const k = (e.service||"").trim(); count[k] = (count[k]||0) + 1; pos.set(e.id, count[k]); }
@@ -1884,6 +1914,7 @@ async function exportCsv(){
 /* ---------- local prefs + routing ---------- */
 function saveLocal(){ try{ localStorage.setItem("wb-layout", S.layout); }catch(_){} }
 try{ S.layout = localStorage.getItem("wb-layout") || "list"; }catch(_){}
+try{ S.wlCollapsed = new Set(JSON.parse(localStorage.getItem("wl-collapsed") || "[]")); }catch(_){}
 function readHash(){
   const m = /^#p-([a-z0-9]+)$/.exec(location.hash);
   if (m){ S.view="project"; S.pid=m[1]; }
@@ -1922,6 +1953,7 @@ async function boot(){
   });
   sub("members", snap => { S.members = new Map(snap.docs.map(d => [d.id, d.data()])); });
   sub("waitlist", snap => { S.waitlist = new Map(snap.docs.map(d => [d.id, {id:d.id, ...d.data()}])); });
+  db.doc("settings/waitlist").onSnapshot(sn => { S.wlSettings = sn.exists ? sn.data() : null; schedule(); }, e => console.warn("waitlist settings", e));
   if (S.me){
     db.doc("data/users/"+S.me+"/prefs").onSnapshot(s => { if (s.exists) S.prefs = s.data(); else if (!S.prefs) S.prefs = null; schedule(); }, e => console.warn("prefs", e));
     if (!S.readOnly){

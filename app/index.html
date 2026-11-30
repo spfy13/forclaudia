@@ -263,6 +263,7 @@ body.dragging,body.dragging *{cursor:grabbing!important;user-select:none}
 .wl-head.can-drag .wl-toggle{cursor:grab}
 .ghandle{touch-action:none;padding:6px 2px;margin-right:0}
 .wl-group.drag{opacity:.45}
+.wl-empty td{color:var(--faint)}
 .wl-ghint{height:3px;background:var(--accent);border-radius:2px;margin:4px 0;pointer-events:none}
 .wl-ghost{position:fixed;z-index:60;pointer-events:none;background:var(--surface);color:var(--fg);border:1px solid var(--accent);border-radius:6px;padding:4px 10px;box-shadow:var(--shadow);font-weight:600;white-space:nowrap}
 .handle{cursor:grab;color:var(--faint);margin-right:6px;letter-spacing:-2px}
@@ -1443,7 +1444,7 @@ function modal(m){
       h("div",{class:"def-add",style:"align-items:flex-start"}, h("div",{class:"field"}, h("label",{for:"wln-svc",text:"Service needed"}), (() => {
           const sl = h("select",{id:"wln-svc",onchange:e=>{ f.svcNew = e.target.value === "__new"; f.service = f.svcNew ? "" : e.target.value; schedule(); }},
             h("option",{value:"",text:"\u2014"}), wlServiceOptions().map(o=>h("option",{value:o,text:o})), h("option",{value:"__new",text:"+ New service\u2026"}));
-          sl.value = f.svcNew ? "__new" : f.service; return sl; })(),
+          sl.value = f.svcNew ? "__new" : f.service; if (f.service && sl.value !== f.service){ sl.insertBefore(h("option",{value:f.service,text:f.service}), sl.options[1]); sl.value = f.service; } return sl; })(),
           f.svcNew ? h("input",{id:"keep-wln-service",placeholder:"Name the new service",value:f.service,oninput:e=>{f.service=e.target.value;}}) : null),
         h("div",{class:"field"}, h("label",{for:"wln-fund",text:"Funding"}), fund), h("div",{class:"field"}, h("label",{for:"wln-pri",text:"Priority"}), pri), h("div",{class:"field"}, h("label",{for:"wln-asg",text:"Assigned to"}), asg)),
       h("div",{class:"def-add",style:"align-items:flex-start"}, inp("availability","Availability","e.g. Tue/Thu after school"), inp("referral","Referred by","e.g. GP, school, self")),
@@ -1509,6 +1510,27 @@ function modal(m){
         h("label",{}, h("input",{type:"checkbox",id:"wlm-dupe",checked:m.skipDupes,onchange:e=>{m.skipDupes=e.target.checked;}}), "Skip people whose name is already on the waitlist")),
       m.busy ? h("p",{style:"color:var(--fg)",text:m.busy}) : null,
       h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",disabled:!!m.busy || m.map.name < 0,onclick:()=>runWlImport(m)}, m.map.name < 0 ? "Choose the client name column" : `Import ${n}`)));
+  } else if (m.type==="wlGroup"){
+    const isNew = !m.old; if (m.v == null) m.v = m.old || "";
+    const inp = h("input",{id:"keep-wlg-name",value:m.v,placeholder:"e.g. School holiday intensive",maxlength:"60",oninput:ev=>{m.v=ev.target.value;}});
+    const save = () => {
+      const v = (m.v||"").trim(); if (!v){ inp.focus(); return; }
+      if (v === NO_SVC){ toast("Choose a different name."); return; }
+      if (v !== m.old && wlAllGroups().includes(v)){ toast("There's already a group with that name."); return; }
+      S.modal = null;
+      if (isNew){ const order = [...wlAllGroups().filter(g => g !== v), v]; saveWlSettings({groups:[...new Set([...wlCustomGroups(), v])], groupOrder:order}); toast(`Group “${v}” added`); return; }
+      if (v === m.old){ schedule(); return; }
+      const order = wlAllGroups().map(g => g === m.old ? v : g);
+      for (const e of [...S.waitlist.values()].filter(e => (e.service||"").trim() === m.old)) updWl(e.id, {service:v}, `moved them to ${v} (group renamed)`);
+      saveWlSettings({groups:[...new Set([...wlCustomGroups().filter(g => g !== m.old), v])], groupOrder:order});
+      if (S.wlCollapsed.has(m.old)){ S.wlCollapsed.delete(m.old); S.wlCollapsed.add(v); saveCollapsed(); }
+      toast(`Renamed to “${v}”`);
+    };
+    inp.addEventListener("keydown", ev => { if (ev.key === "Enter") save(); });
+    box.append(h("h2",{text: isNew ? "New waitlist group" : `Rename “${m.old}”`}),
+      h("div",{class:"field"}, h("label",{for:"keep-wlg-name",text:"Group name"}), inp),
+      h("p",{class:"tiny",text: isNew ? "Groups are usually services, but can be anything, like a clinician, a location or a program. The new group also appears in the Service dropdown." : `Everyone in this group (${wlGroupCount(m.old)}) moves with it. The change is noted in their contact logs.`}),
+      h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",onclick:save}, isNew ? "Create group" : "Rename")));
   } else if (m.type==="wlSvc"){
     const inp = h("input",{id:"keep-wls-name",value:m.v||"",placeholder:"e.g. School readiness",oninput:ev=>{m.v=ev.target.value;}});
     const save = () => { const v = (m.v||"").trim(); if (!v){ inp.focus(); return; } S.modal = null; updWl(m.id,{service:v},`moved them to ${v}`); };
@@ -1631,6 +1653,7 @@ function updWl(id, patch, text){
   if (text) patch.log = [...(e.log||[]), {by:S.me, at:Date.now(), text}].slice(-300);
   patch.updatedAt = Date.now();
   S.waitlist.set(id, {...e, ...patch}); schedule();
+  if ("service" in patch){ const old = (e.service||"").trim(); if (old && old !== (patch.service||"").trim() && !wlCustomGroups().includes(old) && wlGroupCount(old) === 0) saveWlSettings({groups:[...wlCustomGroups(), old]}); }
   return enqueue("waitlist/"+id, () => S.db.doc("waitlist/"+id).update(patch));
 }
 const wlStatus = e => e.status || "waiting";
@@ -1646,6 +1669,7 @@ function renderWaitlist(main){
     h("div",{style:"display:flex;gap:8px;flex-wrap:wrap"}, wlAllGroups().length ? (() => { const ak = wlAllGroups(); const closed = ak.every(k => S.wlCollapsed.has(k));
       return h("button",{class:"btn",onclick:()=>{ S.wlCollapsed = closed ? new Set() : new Set(ak); saveCollapsed(); schedule(); }}, svg(closed ? '<path d="M7 10l5 5 5-5M7 4l5 5 5-5"/>' : '<path d="M7 14l5-5 5 5M7 20l5-5 5 5"/>',14), closed ? "Expand all" : "Collapse all"); })() : null,
       h("button",{class:"btn",onclick:exportWaitlist}, svg(I.dl,14), "Download waitlist backup"),
+      !S.readOnly ? h("button",{class:"btn",onclick:()=>openModal({type:"wlGroup"})}, svg(I.plus,14), "New group") : null,
       !S.readOnly ? h("button",{class:"btn",onclick:()=>openModal({type:"wlImportStart"})}, svg(I.up,14), "Import from Asana") : null,
       !S.readOnly ? h("button",{class:"btn primary",onclick:()=>openModal({type:"wlNew"})}, svg(I.plus,14), "Add to waitlist") : null)));
   const since = wlDaysSinceBackup();
@@ -1670,7 +1694,8 @@ function renderWaitlist(main){
     .filter(e => !qq || [e.name, e.guardian].some(x => String(x||"").toLowerCase().includes(qq)));
   list.sort(wlOrder);
   if (!S.loaded.waitlist){ body.append(h("p",{class:"muted",text:"Loading…"})); main.append(body); return; }
-  if (!list.length){
+  const showEmpty = S.wlService === "all" && S.wlWho === "all" && !S.wlQ.trim();
+  if (!list.length && !(showEmpty && wlCustomGroups().length)){
     body.append(h("div",{class:"empty"}, h("h2",{text: S.waitlist.size ? "Nobody matches these filters" : "Your waitlist is empty"}),
       h("p",{text:"Add people waiting for a spot. Contact details stay hidden until someone clicks Show, every change is logged, and entries are never deleted."}),
       !S.readOnly && !S.waitlist.size ? h("div",{class:"acts"}, h("button",{class:"btn primary",onclick:()=>openModal({type:"wlNew"})}, svg(I.plus,14), "Add to waitlist")) : null));
@@ -1680,6 +1705,7 @@ function renderWaitlist(main){
   const canDrag = !S.readOnly && !S.wlQ.trim();
   const groups = new Map();
   for (const e of list){ const k = (e.service||"").trim() || NO_SVC; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
+  if (showEmpty) for (const g of wlCustomGroups()) if (!groups.has(g)) groups.set(g, []);
   const keys = wlGroupKeys(groups.keys()); const allKeys = wlAllGroups();
   if (canDrag && list.length > 1) body.append(h("p",{class:"tiny",style:"margin:-4px 0 12px;display:block",text:"Drag a person to change their order, or into another service to move them there. Drag a service heading to reorder the groups. On a phone, drag by the ⋮⋮ handles."}));
   for (const k of keys){
@@ -1702,6 +1728,7 @@ function renderWaitlist(main){
       if (canDrag) wlPointerDrag(tr, e.id);
       tb.append(tr);
     }
+    if (!rows.length) tb.append(h("tr",{class:"wl-empty"}, h("td",{colspan:"8",class:"tiny",style:"display:table-cell;padding:14px 8px"}, canDrag ? "No one in this group yet. Drag someone here, or use + to add a person." : "No one in this group yet.")));
     tb.dataset.group = k;
     const collapsed = S.wlCollapsed.has(k); const gi = allKeys.indexOf(k);
     const meta = `${waiting.length} waiting${oldest ? ` \u00b7 longest ${waitLabel(oldest)}` : ""}${rows.length>waiting.length ? ` \u00b7 ${rows.length-waiting.length} past` : ""}`;
@@ -1711,6 +1738,9 @@ function renderWaitlist(main){
         h("button",{class:"wl-toggle","aria-expanded":collapsed?"false":"true",title:collapsed?"Expand":"Collapse",onclick:ev=>{ const hd = ev.currentTarget.closest(".wl-head"); if (hd && hd._skipClick){ hd._skipClick = false; return; } toggleGroup(k); }},
           svg(collapsed ? '<path d="M9 6l6 6-6 6"/>' : '<path d="M6 9l6 6 6-6"/>', 16), h("span",{class:"wl-name",text:k}), h("span",{class:"tiny",text:meta})),
         h("span",{class:"spacer"}),
+        !S.readOnly ? h("button",{class:"icon-btn",title:"Add someone to this group","aria-label":`Add someone to ${k}`,onclick:()=>openModal({type:"wlNew", f:{name:"", guardian:"", phone:"", email:"", service:k===NO_SVC?"":k, funding:"", priority:"normal", availability:"", referral:"", notified:false, assignee:""}})}, svg(I.plus,14)) : null,
+        !S.readOnly && k !== NO_SVC ? h("button",{class:"icon-btn",title:"Rename this group","aria-label":`Rename ${k}`,onclick:()=>openModal({type:"wlGroup", old:k})}, svg('<path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4"/>',14)) : null,
+        !S.readOnly && !rows.length && !wlGroupCount(k) ? h("button",{class:"icon-btn",title:"Delete this empty group","aria-label":`Delete ${k}`,onclick:()=>deleteGroup(k)}, svg(I.trash,14)) : null,
         !S.readOnly && gi>0 ? h("button",{class:"icon-btn",title:"Move this group up","aria-label":`Move ${k} up`,onclick:()=>moveGroup(k,-1)}, svg(I.up,14)) : null,
         !S.readOnly && gi>=0 && gi<allKeys.length-1 ? h("button",{class:"icon-btn",title:"Move this group down","aria-label":`Move ${k} down`,onclick:()=>moveGroup(k,1)}, svg(I.down,14)) : null),
       collapsed ? null : h("div",{class:"tbl-wrap"}, h("table",{class:"tbl"}, h("thead",{}, h("tr",{}, ["#","Client","Assigned","Funding","Priority","Waiting","Status","Last contact"].map(x=>h("th",{class:x==="#"?"num":"",text:x})))), tb))));
@@ -1751,7 +1781,20 @@ function wlGroupKeys(keysIter){
     if (ix>=0 && iy>=0) return ix-iy; if (ix>=0) return -1; if (iy>=0) return 1;
     return x===NO_SVC ? 1 : y===NO_SVC ? -1 : x.localeCompare(y); });
 }
-function wlAllGroups(){ return wlGroupKeys(new Set([...S.waitlist.values()].map(e => (e.service||"").trim() || NO_SVC))); }
+function wlCustomGroups(){ return (S.wlSettings && S.wlSettings.groups) || []; }
+function wlAllGroups(){ return wlGroupKeys(new Set([...wlCustomGroups(), ...[...S.waitlist.values()].map(e => (e.service||"").trim() || NO_SVC)])); }
+function saveWlSettings(patch){
+  if (S.readOnly) return;
+  S.wlSettings = {...(S.wlSettings||{}), ...patch}; schedule();
+  enqueue("settings/waitlist", () => S.db.doc("settings/waitlist").set(S.wlSettings));
+}
+function wlGroupCount(k){ return [...S.waitlist.values()].filter(e => ((e.service||"").trim() || NO_SVC) === k).length; }
+function deleteGroup(k){
+  if (wlGroupCount(k)){ toast("Move everyone out of this group first. Waitlist entries are never deleted."); return; }
+  const order = wlAllGroups().filter(g => g !== k);
+  saveWlSettings({groups: wlCustomGroups().filter(g => g !== k), groupOrder: order});
+  toast(`Group “${k}” removed`, {label:"Undo", fn:()=>saveWlSettings({groups:[...wlCustomGroups(), k], groupOrder:[...order, k]})});
+}
 function saveGroupOrder(keys){
   if (S.readOnly) return;
   S.wlSettings = {...(S.wlSettings||{}), groupOrder:keys}; schedule();

@@ -199,6 +199,7 @@ h2.sec-title{font-size:17px;margin:4px 0 10px}
 .fields{display:grid;grid-template-columns:120px minmax(0,1fr);gap:10px 14px;align-items:center}
 .fields > label{color:var(--muted);font-size:13px}
 .fields .sel,.fields input{width:100%;max-width:300px}
+.fields input[type=checkbox]{width:auto;flex:none}
 .fields .inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .blk h4{margin:0 0 8px;font-size:13px;color:var(--muted);font-weight:600;display:flex;align-items:center;gap:8px}
 .notes{width:100%;min-height:96px;border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--bg);resize:vertical}
@@ -252,6 +253,10 @@ details.hist summary{cursor:pointer;color:var(--muted);font-size:13px;font-weigh
 .def-row .grow{flex:1;min-width:0}
 .def-add{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .def-add > *{flex:1 1 120px}
+.tbl tr.click{cursor:pointer}
+.tbl tr.click:hover td{background:var(--surface)}
+.mask{font-variant-numeric:tabular-nums;letter-spacing:.08em;color:var(--muted)}
+.quicklog{display:flex;gap:6px;flex-wrap:wrap}
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:9px 12px 9px 16px;border-radius:8px;z-index:50;font-size:13px;max-width:calc(100% - 32px);display:flex;gap:12px;align-items:center}
 .toast button{background:none;border:0;color:var(--bg);font-weight:700;text-decoration:underline;padding:0}
 @media (max-width:760px){
@@ -306,7 +311,7 @@ const S = {
   projects:new Map(), tasks:new Map(), members:new Map(), profiles:{}, profSig:"", prefs:null,
   view:"my", pid:null, layout:"list", status:"open", who:"all", tag:"all", showDone:false, q:"", prevView:null,
   openTask:null, modal:null, navOpen:false, drag:null, toast:null, loaded:{projects:false,tasks:false},
-  myPid:null, cal:null, tlStart:null, inboxAll:false, inboxSince:null, mailOff:false
+  myPid:null, cal:null, waitlist:new Map(), wlStatus:"active", wlService:"all", wlQ:"", openWl:null, wlReveal:new Set(), tlStart:null, inboxAll:false, inboxSince:null, mailOff:false
 };
 const $ = (s, r=document) => r.querySelector(s);
 const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,8);
@@ -338,7 +343,8 @@ const I = {
   up:'<path d="M12 19V5M6 11l6-6 6 6"/>', down:'<path d="M12 5v14M6 13l6 6 6-6"/>', dl:'<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
   inbox:'<path d="M4 13l2-8h12l2 8v6H4zM4 13h5l1 2h4l1-2h5"/>', chart:'<path d="M5 20V10M12 20V4M19 20v-7"/>', clip:'<path d="M20 11l-8.5 8.5a5 5 0 01-7-7L13 4a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L14 7"/>',
   repeat:'<path d="M17 3l3 3-3 3M4 11V9a3 3 0 013-3h13M7 21l-3-3 3-3M20 13v2a3 3 0 01-3 3H4"/>', left:'<path d="M15 6l-6 6 6 6"/>', right:'<path d="M9 6l6 6-6 6"/>',
-  lock:'<path d="M7 11V8a5 5 0 0110 0v3M5 11h14v9H5z"/>'
+  lock:'<path d="M7 11V8a5 5 0 0110 0v3M5 11h14v9H5z"/>',
+  list:'<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>'
 };
 
 /* ---------- dates ---------- */
@@ -674,7 +680,7 @@ function renderSide(){
   const myCount = liveTasks().filter(t => t.assignee===S.me && !t.done).length;
   const un = unreadCount();
   const item = (v, icon, label, count, hot) => h("button",{class:"nav-item"+(S.view===v?" on":""), onclick:()=>go(v)}, svg(icon), h("span",{class:"nm",text:label}), count ? h("span",{class:"count"+(hot?" hot":""),text:count}) : null);
-  nav.append(item("my", I.home, "My tasks", myCount), item("inbox", I.inbox, "Inbox", un, true), item("reports", I.chart, "Reports"));
+  nav.append(item("my", I.home, "My tasks", myCount), item("inbox", I.inbox, "Inbox", un, true), item("waitlist", I.list, "Waitlist", wlActive().length), item("reports", I.chart, "Reports"));
   nav.append(h("div",{class:"nav-label",text:"Projects"}));
   const projs = liveProjects();
   for (const p of projs){
@@ -712,6 +718,7 @@ function renderMain(){
   else if (S.view === "inbox") renderInbox(main);
   else if (S.view === "reports") renderReports(main);
   else if (S.view === "trash") renderTrash(main);
+  else if (S.view === "waitlist") renderWaitlist(main);
   else renderMy(main);
   if (S.navOpen) main.append(h("div",{class:"scrim",style:"z-index:34",onclick:()=>{S.navOpen=false;schedule();}}));
 }
@@ -1118,7 +1125,7 @@ function attachMentions(ta, box){
 /* ---------- drawer + modals ---------- */
 function openTask(id){ S.openTask = id; S.navOpen=false; schedule(); }
 function openModal(m){ S.modal = m; schedule(); setTimeout(()=>{ const f=document.querySelector(".modal input:not([type=file]):not([type=checkbox]),.modal select"); if(f) f.focus(); },30); }
-function closeAll(){ if (S.modal) S.modal=null; else S.openTask=null; schedule(); }
+function closeAll(){ if (S.modal) S.modal=null; else if (S.openWl) S.openWl=null; else S.openTask=null; schedule(); }
 const debounced = {};
 function debounceSave(key, fn, ms=600){ clearTimeout(debounced[key]); debounced[key] = setTimeout(fn, ms); }
 
@@ -1131,6 +1138,7 @@ function renderLayer(){
     const t = S.tasks.get(S.openTask);
     if (!t) S.openTask = null; else { layer.append(h("div",{class:"scrim",onclick:()=>{S.openTask=null;schedule();}}), drawer(t)); const db=$(".d-body",layer); if(db) db.scrollTop=prevScroll; const d=$("details.hist",layer); if (d && openDetails) d.open = true; }
   }
+  if (S.openWl){ const e = S.waitlist.get(S.openWl); if (!e) S.openWl = null; else { layer.append(h("div",{class:"scrim",onclick:()=>{S.openWl=null;schedule();}}), wlDrawer(e)); const b2=$(".d-body",layer); if(b2) b2.scrollTop=prevScroll; } }
   if (S.modal) layer.append(modal(S.modal));
   if (S.toast) layer.append(h("div",{class:"toast",role:"status"}, h("span",{text:S.toast.msg}), S.toast.action ? h("button",{onclick:()=>{ const f=S.toast.action.fn; S.toast=null; f(); schedule(); },text:S.toast.action.label}) : null));
 }
@@ -1367,6 +1375,47 @@ function modal(m){
     box.append(h("h2",{text:"Email due-date reminders"}),
       h("p",{text: soon.length ? `This emails ${ppl.map(personName).join(", ")} a list of their ${soon.length} task${soon.length>1?"s":""} that are overdue or due in the next 2 days. It sends from your Gmail, only to people who added an email and kept reminders on.` : "Nobody has tasks overdue or due in the next 2 days right now."}),
       h("div",{class:"acts"}, cancel, soon.length ? h("button",{class:"btn primary",onclick:()=>{ S.modal=null; schedule(); sendReminders(); }},"Send reminders") : null));
+  } else if (m.type==="wlNew"){
+    m.f = m.f || {name:"", guardian:"", phone:"", email:"", service:"", funding:"", priority:"normal", availability:"", referral:"", notified:false};
+    const f = m.f;
+    const inp = (key, label, ph, type) => h("div",{class:"field"}, h("label",{for:"keep-wln-"+key,text:label}), h("input",{id:"keep-wln-"+key,type:type||"text",value:f[key],placeholder:ph||"",oninput:e=>{f[key]=e.target.value;}}));
+    const fund = h("select",{id:"wln-fund",onchange:e=>{f.funding=e.target.value;}}, h("option",{value:"",text:"—"}), Object.entries(WL_FUND).map(([k,v])=>h("option",{value:k,text:v}))); fund.value=f.funding;
+    const pri = h("select",{id:"wln-pri",onchange:e=>{f.priority=e.target.value;}}, Object.entries(WL_PRI).map(([k,v])=>h("option",{value:k,text:v}))); pri.value=f.priority;
+    const save = () => {
+      if (!f.name.trim()){ document.getElementById("keep-wln-name")?.focus(); return; }
+      const id = rid(); const e = {name:f.name.trim(), guardian:f.guardian.trim(), phone:f.phone.trim(), email:f.email.trim(), service:f.service.trim(), funding:f.funding, priority:f.priority,
+        availability:f.availability.trim(), referral:f.referral.trim(), notified:!!f.notified, notes:"", added:todayStr(), status:"waiting",
+        log:[{by:S.me, at:Date.now(), text:"added them to the waitlist"}], createdBy:S.me, createdAt:Date.now(), updatedAt:Date.now()};
+      S.waitlist.set(id, {id, ...e}); S.modal = null; schedule();
+      enqueue("waitlist/"+id, () => S.db.doc("waitlist/"+id).set(e)).then(()=>toast("Added to the waitlist"));
+    };
+    box.classList.add("wide");
+    box.append(h("h2",{text:"Add to waitlist"}), h("datalist",{id:"wl-services"}, WL_SERVICES.map(s=>h("option",{value:s}))),
+      h("div",{class:"def-add",style:"align-items:flex-start"}, inp("name","Client name *","Full name"), inp("guardian","Parent / carer","If a child")),
+      h("div",{class:"def-add",style:"align-items:flex-start"}, inp("phone","Phone","","tel"), inp("email","Email","","email")),
+      h("div",{class:"def-add",style:"align-items:flex-start"}, h("div",{class:"field"}, h("label",{for:"keep-wln-service",text:"Service needed"}), h("input",{id:"keep-wln-service",list:"wl-services",value:f.service,oninput:e=>{f.service=e.target.value;}})),
+        h("div",{class:"field"}, h("label",{for:"wln-fund",text:"Funding"}), fund), h("div",{class:"field"}, h("label",{for:"wln-pri",text:"Priority"}), pri)),
+      h("div",{class:"def-add",style:"align-items:flex-start"}, inp("availability","Availability","e.g. Tue/Thu after school"), inp("referral","Referred by","e.g. GP, school, self")),
+      h("label",{class:"tiny",style:"gap:8px;font-size:13px;color:var(--fg)"}, h("input",{type:"checkbox",id:"wln-notice",checked:f.notified,onchange:e=>{f.notified=e.target.checked;}}), "I've told them how we store and use their details (privacy notice)"),
+      h("p",{class:"tiny",text:"Only record what you need to contact and prioritise them. Clinical history belongs in Splose."}),
+      h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",onclick:save},"Add to waitlist")));
+  } else if (m.type==="wlRemove"){
+    const e = S.waitlist.get(m.id); if (m.reason == null) m.reason = WL_REASONS[0];
+    const rs = h("select",{id:"wlr-reason",onchange:ev=>{m.reason=ev.target.value;}}, WL_REASONS.map(r=>h("option",{value:r,text:r}))); rs.value = m.reason;
+    box.append(h("h2",{text:`Take ${e?.name||"this person"} off the waitlist?`}), h("p",{text:"Their record is kept, with its contact log, under “Removed from list”. You can put them back at any time."}),
+      h("div",{class:"field"}, h("label",{for:"wlr-reason",text:"Reason"}), rs),
+      h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",onclick:()=>{ S.modal=null; updWl(m.id,{status:m.reason==="Booked in with us"?"booked":"removed", removedReason:m.reason}, `took them off the list: ${m.reason}`); }},"Take off list")));
+  } else if (m.type==="wlTask"){
+    const e = S.waitlist.get(m.id); const projs = liveProjects();
+    if (!m.pid) m.pid = projs[0]?.id;
+    const ps = h("select",{id:"wlt-proj",onchange:ev=>{m.pid=ev.target.value;}}, projs.map(p=>h("option",{value:p.id,text:p.name}))); ps.value = m.pid||"";
+    const ini = initials(e?.name||"?");
+    if (m.title == null) m.title = `Waitlist ${ini}: follow up`;
+    const ti = h("input",{id:"keep-wlt-title",value:m.title,oninput:ev=>{m.title=ev.target.value;}});
+    box.append(h("h2",{text:"Create a task for this waitlist entry"}), h("p",{text:"Tasks use initials only. Name and phone number stay in the waitlist."}),
+      h("div",{class:"field"}, h("label",{for:"keep-wlt-title",text:"Task"}), ti), projs.length ? h("div",{class:"field"}, h("label",{for:"wlt-proj",text:"Project"}), ps) : h("p",{text:"Create a project first."}),
+      h("div",{class:"acts"}, cancel, projs.length ? h("button",{class:"btn primary",onclick:()=>{ const p=S.projects.get(m.pid); const sid=p?.sections?.[0]?.id; if(!sid){toast("That project has no sections.");return;}
+        newTask(p.id, sid, m.title, {notes:"Linked to a waitlist entry. Open Waitlist to see their details.", waitlistId:m.id}); updWl(m.id,{},"created a follow-up task"); S.modal=null; schedule(); toast("Task created"); }},"Create task") : null));
   } else if (m.type==="import"){
     box.append(h("h2",{text:"Import from Asana"}),
       h("p",{text:"In Asana, open a project, choose the project menu, then Export / Print → CSV. Pick that file here. Sections, due and start dates, notes, tags, completion and subtasks come across. Each CSV becomes one project."}),
@@ -1450,6 +1499,129 @@ async function duplicateProject(src, name, color){
   }
   toast(`Created “${name}”`);
   return np;
+}
+
+/* ---------- waitlist (identifiable client details: never emailed, never in tasks, never deleted) ---------- */
+const WL_STATUS = {waiting:"Waiting", contacted:"Contacted", offered:"Offered a spot", booked:"Booked in", removed:"Removed from list"};
+const WL_ACTIVE = ["waiting","contacted","offered"];
+const WL_PRI = {urgent:"Urgent", high:"High", normal:"Normal"};
+const WL_FUND = {ndis:"NDIS", private:"Private", medicare:"Medicare plan", other:"Other"};
+const WL_SERVICES = ["Assessment","Language therapy","Speech sounds","Stuttering / fluency","Feeding and swallowing","AAC","Literacy","Voice","Social communication","Adult neuro"];
+const WL_QUICK = ["Called, no answer","Left a voicemail","Sent a text","Spoke to them, still waiting","Offered a spot","They declined the offered spot"];
+const WL_REASONS = ["Booked in with us","Went to another provider","No longer needed","Couldn't make contact","Added by mistake","Other"];
+function updWl(id, patch, text){
+  const e = S.waitlist.get(id); if (!e || S.readOnly) return Promise.resolve();
+  if (text) patch.log = [...(e.log||[]), {by:S.me, at:Date.now(), text}].slice(-300);
+  patch.updatedAt = Date.now();
+  S.waitlist.set(id, {...e, ...patch}); schedule();
+  return enqueue("waitlist/"+id, () => S.db.doc("waitlist/"+id).update(patch));
+}
+const wlStatus = e => e.status || "waiting";
+function wlOrder(a,b){ const pr={urgent:0,high:1,normal:2}; return (pr[a.priority]??2)-(pr[b.priority]??2) || (a.added||"").localeCompare(b.added||""); }
+const wlActive = () => [...S.waitlist.values()].filter(e => WL_ACTIVE.includes(wlStatus(e))).sort(wlOrder);
+function waitLabel(added){ if (!added) return "—"; const d = -dayDiff(added); if (d < 1) return "Today"; if (d < 14) return d+" day"+(d===1?"":"s"); if (d < 70) return Math.round(d/7)+" weeks"; return Math.round(d/30.4)+" months"; }
+const lastContact = e => [...(e.log||[])].reverse().find(l => !/^(viewed|changed|updated|added)/.test(l.text));
+function wlDaysSinceBackup(){ const t = S.prefs && S.prefs.lastWlBackup; return t ? Math.floor((Date.now()-t)/86400000) : null; }
+
+function renderWaitlist(main){
+  const active = wlActive();
+  main.append(pageHead("Waitlist", `${active.length} waiting${active.length ? ` · longest wait ${waitLabel(active.map(e=>e.added).filter(Boolean).sort()[0])}` : ""}`,
+    h("div",{style:"display:flex;gap:8px;flex-wrap:wrap"}, h("button",{class:"btn",onclick:exportWaitlist}, svg(I.dl,14), "Download waitlist backup"),
+      !S.readOnly ? h("button",{class:"btn primary",onclick:()=>openModal({type:"wlNew"})}, svg(I.plus,14), "Add to waitlist") : null)));
+  const since = wlDaysSinceBackup();
+  if (S.waitlist.size && (since == null || since >= 7)) main.append(h("div",{class:"banner"}, since == null ? "This waitlist is only stored here. Download a backup now, and at least weekly, and keep it somewhere secure: it contains client names and phone numbers." : `Your last waitlist backup was ${since} days ago. Download a new one and store it securely.`));
+  const body = h("div",{class:"body"});
+  const st = h("select",{class:"sel",id:"wl-st","aria-label":"Status",onchange:e=>{S.wlStatus=e.target.value;schedule();}},
+    h("option",{value:"active",text:"Still waiting"}), Object.entries(WL_STATUS).map(([k,v])=>h("option",{value:k,text:v})), h("option",{value:"all",text:"Everyone, including past"}));
+  st.value = S.wlStatus;
+  const services = [...new Set([...S.waitlist.values()].map(e=>e.service).filter(Boolean))].sort();
+  const sv = h("select",{class:"sel",id:"wl-sv","aria-label":"Service",onchange:e=>{S.wlService=e.target.value;schedule();}}, h("option",{value:"all",text:"Any service"}), services.map(s=>h("option",{value:s,text:s})));
+  sv.value = services.includes(S.wlService) ? S.wlService : "all";
+  const q = h("input",{class:"sel",id:"keep-wlq",type:"search",placeholder:"Search names",value:S.wlQ,oninput:e=>{S.wlQ=e.target.value;schedule();}});
+  body.append(h("div",{class:"toolbar",style:"border:0;padding-bottom:12px"}, st, sv, q));
+  const qq = S.wlQ.trim().toLowerCase();
+  let list = [...S.waitlist.values()].filter(e => S.wlStatus==="all" || (S.wlStatus==="active" ? WL_ACTIVE.includes(wlStatus(e)) : wlStatus(e)===S.wlStatus))
+    .filter(e => S.wlService==="all" || e.service===S.wlService)
+    .filter(e => !qq || [e.name, e.guardian].some(x => String(x||"").toLowerCase().includes(qq)));
+  list.sort(wlOrder);
+  if (!S.loaded.waitlist){ body.append(h("p",{class:"muted",text:"Loading…"})); main.append(body); return; }
+  if (!list.length){
+    body.append(h("div",{class:"empty"}, h("h2",{text: S.waitlist.size ? "Nobody matches these filters" : "Your waitlist is empty"}),
+      h("p",{text:"Add people waiting for a spot. Contact details stay hidden until someone clicks Show, every change is logged, and entries are never deleted."}),
+      !S.readOnly && !S.waitlist.size ? h("div",{class:"acts"}, h("button",{class:"btn primary",onclick:()=>openModal({type:"wlNew"})}, svg(I.plus,14), "Add to waitlist")) : null));
+    main.append(body); return;
+  }
+  const tb = h("tbody");
+  const pos = new Map(wlActive().map((e,i)=>[e.id,i+1]));
+  for (const e of list){
+    const lc = lastContact(e);
+    tb.append(h("tr",{class:"click",tabindex:"0",onclick:()=>{S.openWl=e.id;schedule();},onkeydown:ev=>{ if(ev.key==="Enter"){S.openWl=e.id;schedule();} }},
+      h("td",{class:"num",text:pos.get(e.id)||"—"}),
+      h("td",{}, h("div",{style:"font-weight:600",text:e.name||"Unnamed"}), e.guardian ? h("div",{class:"tiny",text:"Carer: "+e.guardian}) : null),
+      h("td",{text:e.service||"—"}),
+      h("td",{}, e.funding ? h("span",{class:"chip",text:WL_FUND[e.funding]||e.funding}) : "—"),
+      h("td",{}, h("span",{class:"chip "+(e.priority==="urgent"?"overdue":e.priority==="high"?"today":""),text:WL_PRI[e.priority||"normal"]})),
+      h("td",{text:waitLabel(e.added)}),
+      h("td",{}, h("span",{class:"chip "+({booked:"complete",removed:"",offered:"on_track",contacted:"tag"}[wlStatus(e)]||""),text:WL_STATUS[wlStatus(e)]})),
+      h("td",{class:"tiny",text: lc ? `${lc.text} · ${ago(lc.at)}` : "No contact yet"})));
+  }
+  body.append(h("div",{class:"tbl-wrap"}, h("table",{class:"tbl"}, h("thead",{}, h("tr",{}, ["#","Client","Service","Funding","Priority","Waiting","Status","Last contact"].map(x=>h("th",{class:x==="#"?"num":"",text:x})))), tb)));
+  main.append(body);
+}
+
+function wlDrawer(e){
+  const ro = S.readOnly, shown = S.wlReveal.has(e.id);
+  const d = h("aside",{class:"drawer",role:"dialog","aria-label":"Waitlist entry"});
+  const st = h("select",{class:"sel",id:"wl-d-st",disabled:ro,onchange:ev=>{ const v=ev.target.value; if (v==="removed"){ ev.target.value=wlStatus(e); openModal({type:"wlRemove",id:e.id}); return; } updWl(e.id,{status:v},`changed status to ${WL_STATUS[v]}`); }}, Object.entries(WL_STATUS).map(([k,v])=>h("option",{value:k,text:v})));
+  st.value = wlStatus(e);
+  d.append(h("div",{class:"d-head"}, st, h("span",{class:"spacer"}),
+    !ro ? h("button",{class:"btn sm",onclick:()=>openModal({type:"wlTask",id:e.id})}, "Create a task") : null,
+    h("button",{class:"icon-btn",title:"Close","aria-label":"Close",onclick:()=>{S.openWl=null;schedule();}}, svg(I.x))));
+  const b = h("div",{class:"d-body"});
+  b.append(h("input",{class:"d-title",id:"keep-wl-name-"+e.id,value:e.name||"",disabled:ro,"aria-label":"Client name",style:"min-height:auto",onchange:ev=>{ const v=ev.target.value.trim(); if (v) updWl(e.id,{name:v},"changed the name"); }}));
+  const txt = (key, label, type) => { const i = h("input",{class:"sel",id:`keep-wl-${key}-${e.id}`,type:type||"text",value:e[key]||"",disabled:ro,onchange:ev=>updWl(e.id,{[key]:ev.target.value.trim()},`changed ${label.toLowerCase()}`)}); return [h("label",{for:i.id,text:label}), i]; };
+  const secret = (key, label, type) => {
+    if (!shown && e[key]) return [h("label",{text:label}), h("div",{class:"inline"}, h("span",{class:"mask",text:"•••• ••• •••"}), h("button",{class:"btn sm",onclick:()=>{ S.wlReveal.add(e.id); updWl(e.id,{}, "viewed contact details"); }},"Show"))];
+    const i = h("input",{class:"sel",id:`keep-wl-${key}-${e.id}`,type,value:e[key]||"",disabled:ro,onchange:ev=>updWl(e.id,{[key]:ev.target.value.trim()},`changed the ${label.toLowerCase()}`)});
+    return [h("label",{for:i.id,text:label}), h("div",{class:"inline"}, i, e[key] ? h("button",{class:"btn sm",onclick:()=>{ try{ navigator.clipboard.writeText(e[key]).then(()=>toast("Copied"),()=>{ i.select(); toast("Press Ctrl+C or ⌘C to copy"); }); }catch(_){ i.select(); } }},"Copy") : null)];
+  };
+  const sel = (key, label, opts, def) => { const s = h("select",{class:"sel",id:`wl-${key}`,disabled:ro,onchange:ev=>updWl(e.id,{[key]:ev.target.value},`changed ${label.toLowerCase()}`)}, Object.entries(opts).map(([k,v])=>h("option",{value:k,text:v}))); s.value = e[key]||def; return [h("label",{for:s.id,text:label}), s]; };
+  const svc = h("input",{class:"sel",id:`keep-wl-service-${e.id}`,list:"wl-services",value:e.service||"",disabled:ro,onchange:ev=>updWl(e.id,{service:ev.target.value.trim()},"changed the service")});
+  b.append(h("datalist",{id:"wl-services"}, WL_SERVICES.map(s=>h("option",{value:s}))));
+  b.append(h("div",{class:"fields"},
+    ...txt("guardian","Parent / carer"), ...secret("phone","Phone","tel"), ...secret("email","Email","email"), ...txt("dob","Date of birth","date"),
+    h("label",{for:svc.id,text:"Service"}), svc, ...sel("funding","Funding",{"":"—",...WL_FUND},""), ...sel("priority","Priority",WL_PRI,"normal"),
+    ...txt("availability","Availability"), ...txt("referral","Referred by"), ...txt("added","Date added","date"),
+    h("label",{for:"wl-notice",text:"Privacy notice"}), h("label",{class:"tiny",style:"gap:6px"}, h("input",{type:"checkbox",id:"wl-notice",checked:!!e.notified,disabled:ro,onchange:ev=>updWl(e.id,{notified:ev.target.checked},ev.target.checked?"recorded that the privacy notice was given":"unticked the privacy notice")}), "Told how we store and use their details")));
+  b.append(h("div",{class:"blk"}, h("h4",{text:"Notes"}), h("textarea",{class:"notes",id:"keep-wl-notes-"+e.id,value:e.notes||"",disabled:ro,placeholder:"Keep this brief. Clinical details belong in Splose.",
+    oninput:ev=>{ const v=ev.target.value; debounceSave("wlnotes"+e.id,()=>updWl(e.id,{notes:v},"edited the notes"),900); }})));
+  const lb = h("div",{class:"blk"}, h("h4",{text:"Contact log"}));
+  if (!ro){
+    lb.append(h("div",{class:"quicklog"}, WL_QUICK.map(t => h("button",{class:"btn sm",onclick:()=>{ const patch = {}; if (wlStatus(e)==="waiting") patch.status="contacted"; if (t==="Offered a spot") patch.status="offered"; updWl(e.id, patch, t); }}, t))));
+    lb.append(h("input",{class:"add-in",id:"keep-wl-log",placeholder:"+ Write your own note and press Enter",style:"margin-top:6px",onkeydown:ev=>{ if (ev.key==="Enter" && ev.target.value.trim()){ updWl(e.id,{},ev.target.value.trim().slice(0,300)); ev.target.value=""; } }}));
+  }
+  const log = [...(e.log||[])].reverse();
+  for (const l of log) lb.append(h("div",{class:"hist-item"}, h("b",{text:personName(l.by)}), ` ${l.text} · ${new Date(l.at).toLocaleString(undefined,{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"})}`));
+  b.append(lb);
+  b.append(h("div",{class:"d-foot",text:`Added by ${personName(e.createdBy)} · ${new Date(e.createdAt||Date.now()).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"})}. Waitlist entries can't be deleted, so nothing is lost by accident.`}));
+  d.append(b);
+  return d;
+}
+
+async function exportWaitlist(){
+  const dl = await window.claude?.use?.("downloads");
+  if (!dl){ toast("Downloads aren't available here. Open this page in a browser on claude.ai."); return; }
+  const esc = v => { v = v==null ? "" : String(v); if (/^[=+\-@]/.test(v)) v = "'" + v; return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g,'""') + '"' : v; };
+  const rows = [["Position","Client","Parent / carer","Phone","Email","Date of birth","Service","Funding","Priority","Availability","Referred by","Date added","Status","Removed because","Privacy notice given","Notes","Contact log"].join(",")];
+  const pos = new Map(wlActive().map((e,i)=>[e.id,i+1]));
+  for (const e of [...S.waitlist.values()].sort((a,b)=>(pos.get(a.id)||9999)-(pos.get(b.id)||9999) || wlOrder(a,b)))
+    rows.push([pos.get(e.id)||"", e.name, e.guardian, e.phone, e.email, e.dob, e.service, WL_FUND[e.funding]||"", WL_PRI[e.priority||"normal"], e.availability, e.referral, e.added,
+      WL_STATUS[wlStatus(e)], e.removedReason||"", e.notified?"Yes":"No", e.notes, (e.log||[]).map(l=>`${new Date(l.at).toISOString().slice(0,16).replace("T"," ")} ${personName(l.by)}: ${l.text}`).join(" | ")].map(esc).join(","));
+  try {
+    await dl.save({filename:`waitlist-backup-${todayStr()}.csv`, data:rows.join("\n")});
+    if (S.me && !S.readOnly){ S.prefs = {...(S.prefs||{}), lastWlBackup:Date.now()}; enqueue("prefs", () => S.db.doc("data/users/"+S.me+"/prefs").set(S.prefs)); schedule(); }
+    toast("Backup saved. It contains names and phone numbers, so store it securely.");
+  } catch(err){ if (err && err.code !== "declined") toast("Couldn't save the backup file."); }
 }
 
 /* ---------- toast ---------- */
@@ -1545,12 +1717,12 @@ try{ S.layout = localStorage.getItem("wb-layout") || "list"; }catch(_){}
 function readHash(){
   const m = /^#p-([a-z0-9]+)$/.exec(location.hash);
   if (m){ S.view="project"; S.pid=m[1]; }
-  else if (["#inbox","#reports","#trash"].includes(location.hash)) S.view = location.hash.slice(1);
+  else if (["#inbox","#reports","#trash","#waitlist"].includes(location.hash)) S.view = location.hash.slice(1);
   else S.view = "my";
 }
 readHash(); window.addEventListener("hashchange", () => { readHash(); schedule(); });
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && (S.modal || S.openTask)) closeAll();
+  if (e.key === "Escape" && (S.modal || S.openTask || S.openWl)) closeAll();
   if (e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||"")){ const s = $("#keep-search"); if (s){ e.preventDefault(); s.focus(); } }
 });
 
@@ -1579,6 +1751,7 @@ async function boot(){
     S.tasks = next;
   });
   sub("members", snap => { S.members = new Map(snap.docs.map(d => [d.id, d.data()])); });
+  sub("waitlist", snap => { S.waitlist = new Map(snap.docs.map(d => [d.id, {id:d.id, ...d.data()}])); });
   if (S.me){
     db.doc("data/users/"+S.me+"/prefs").onSnapshot(s => { if (s.exists) S.prefs = s.data(); else if (!S.prefs) S.prefs = null; schedule(); }, e => console.warn("prefs", e));
     if (!S.readOnly){

@@ -445,6 +445,7 @@ function describe(t, p){
   if ("blockedBy" in p) out.push((p.blockedBy||[]).length > (t.blockedBy||[]).length ? "added a dependency" : "removed a dependency");
   if ("attachments" in p) out.push((p.attachments||[]).length > (t.attachments||[]).length ? "attached a file" : "removed a file");
   if ("custom" in p) out.push("updated a custom field");
+  if ("splose" in p) out.push(p.splose ? "added a Splose link" : "removed the Splose link");
   if ("deleted" in p) out.push(p.deleted ? "deleted the task" : "restored the task");
   return out.join(", ");
 }
@@ -795,6 +796,7 @@ function badges(t){
   const subs = t.subtasks||[], cms = t.comments||[], att = t.attachments||[];
   const p = S.projects.get(t.projectId); const out = [];
   if (blockers(t).length && !t.done) out.push(h("span",{class:"chip wait",title:"Waiting on another task"}, svg(I.lock,11), "Waiting"));
+  if (t.splose) out.push(h("span",{class:"chip",title:"Linked to a Splose record",text:"Splose"}));
   for (const tg of (t.tags||[]).slice(0,3)) out.push(h("span",{class:"chip tag",text:"#"+tg}));
   for (const f of (p?.fields||[]).filter(f=>f.type==="select").slice(0,1)){ const v = (t.custom||{})[f.id]; if (v) out.push(h("span",{class:"chip",text:v})); }
   if (subs.length) out.push(h("span",{class:"tiny"}, svg(I.sub,12), `${subs.filter(x=>x.done).length}/${subs.length}`));
@@ -1185,7 +1187,8 @@ function drawer(t){
     h("label",{for:"d-sec",text:"Section"}), ssel,
     h("label",{for:"d-pri",text:"Priority"}), pri,
     h("label",{for:"d-rec",text:"Repeats"}), rec,
-    h("label",{for:"keep-tags-"+t.id,text:"Tags"}), tags);
+    h("label",{for:"keep-tags-"+t.id,text:"Tags"}), tags,
+    h("label",{for:"keep-sp-"+t.id,text:"Splose"}), sploseCtl("keep-sp-"+t.id, t.splose, ro, v=>updTask(t.id,{splose:v})));
   for (const f of p?.fields||[]){
     const val = (t.custom||{})[f.id] ?? "";
     const set = v => updTask(t.id,{custom:{...(S.tasks.get(t.id).custom||{}), [f.id]: v}});
@@ -1264,6 +1267,13 @@ function drawer(t){
   b.append(h("div",{class:"d-foot",text:`Created by ${personName(t.createdBy)} · ${new Date(t.createdAt||Date.now()).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"})}` + (t.done && t.doneAt ? ` · Completed ${ago(t.doneAt)}` : "")}));
   d.append(b);
   return d;
+}
+const SPLOSE_RE = /^https:\/\/([a-z0-9-]+\.)*splose\.com(\/[^\s]*)?$/i;
+function sploseCtl(id, value, ro, onSave){
+  const ok = value && SPLOSE_RE.test(value);
+  const inp = h("input",{class:"sel",id,type:"url",value:value||"",placeholder:"Paste the client's Splose page address",disabled:ro,
+    onchange:e=>{ const v=e.target.value.trim(); if (v && !SPLOSE_RE.test(v)){ toast("That isn't a Splose address. Open the client in Splose and copy the address from the top of your browser."); e.target.value=value||""; return; } onSave(v); }});
+  return h("div",{class:"inline"}, inp, ok ? h("a",{class:"btn sm",href:value,target:"_blank",rel:"noopener noreferrer"},"Open in Splose ↗") : null);
 }
 const fmtSize = n => !n ? "" : n < 1024 ? n+" B" : n < 1048576 ? Math.round(n/1024)+" KB" : (n/1048576).toFixed(1)+" MB";
 function emailHint(id){
@@ -1437,7 +1447,7 @@ function modal(m){
     box.append(h("h2",{text:"Create a task for this waitlist entry"}), h("p",{text:"Tasks use initials only. Name and phone number stay in the waitlist."}),
       h("div",{class:"field"}, h("label",{for:"keep-wlt-title",text:"Task"}), ti), projs.length ? h("div",{class:"field"}, h("label",{for:"wlt-proj",text:"Project"}), ps) : h("p",{text:"Create a project first."}),
       h("div",{class:"acts"}, cancel, projs.length ? h("button",{class:"btn primary",onclick:()=>{ const p=S.projects.get(m.pid); const sid=p?.sections?.[0]?.id; if(!sid){toast("That project has no sections.");return;}
-        newTask(p.id, sid, m.title, {notes:"Linked to a waitlist entry. Open Waitlist to see their details.", waitlistId:m.id}); updWl(m.id,{},"created a follow-up task"); S.modal=null; schedule(); toast("Task created"); }},"Create task") : null));
+        newTask(p.id, sid, m.title, {notes:"Linked to a waitlist entry. Open Waitlist to see their details.", waitlistId:m.id, splose:(e && e.splose) || ""}); updWl(m.id,{},"created a follow-up task"); S.modal=null; schedule(); toast("Task created"); }},"Create task") : null));
   } else if (m.type==="import"){
     box.append(h("h2",{text:"Import from Asana"}),
       h("p",{text:"In Asana, open a project, choose the project menu, then Export / Print → CSV. Pick that file here. Sections, due and start dates, notes, tags, completion and subtasks come across. Each CSV becomes one project."}),
@@ -1580,7 +1590,8 @@ function renderWaitlist(main){
     const lc = lastContact(e);
     tb.append(h("tr",{class:"click",tabindex:"0",onclick:()=>{S.openWl=e.id;schedule();},onkeydown:ev=>{ if(ev.key==="Enter"){S.openWl=e.id;schedule();} }},
       h("td",{class:"num",text:pos.get(e.id)||"—"}),
-      h("td",{}, h("div",{style:"font-weight:600",text:e.name||"Unnamed"}), e.guardian ? h("div",{class:"tiny",text:"Carer: "+e.guardian}) : null),
+      h("td",{}, h("div",{style:"font-weight:600",text:e.name||"Unnamed"}), e.guardian ? h("div",{class:"tiny",text:"Carer: "+e.guardian}) : null,
+        e.splose && SPLOSE_RE.test(e.splose) ? h("a",{class:"tiny",style:"color:var(--accent)",href:e.splose,target:"_blank",rel:"noopener noreferrer",onclick:ev=>ev.stopPropagation()},"Open in Splose ↗") : null),
       h("td",{text:e.service||"—"}),
       h("td",{}, e.funding ? h("span",{class:"chip",text:WL_FUND[e.funding]||e.funding}) : "—"),
       h("td",{}, h("span",{class:"chip "+(e.priority==="urgent"?"overdue":e.priority==="high"?"today":""),text:WL_PRI[e.priority||"normal"]})),
@@ -1614,7 +1625,8 @@ function wlDrawer(e){
   b.append(h("div",{class:"fields"},
     ...txt("guardian","Parent / carer"), ...secret("phone","Phone","tel"), ...secret("email","Email","email"), ...txt("dob","Date of birth","date"),
     h("label",{for:svc.id,text:"Service"}), svc, ...sel("funding","Funding",{"":"—",...WL_FUND},""), ...sel("priority","Priority",WL_PRI,"normal"),
-    ...txt("availability","Availability"), ...txt("referral","Referred by"), ...txt("added","Date added","date"),
+    ...txt("availability","Availability"), ...txt("referral","Referred by"),
+    h("label",{for:"keep-wlsp-"+e.id,text:"Splose"}), sploseCtl("keep-wlsp-"+e.id, e.splose, ro, v=>updWl(e.id,{splose:v}, v ? "added a Splose link" : "removed the Splose link")), ...txt("added","Date added","date"),
     h("label",{for:"wl-notice",text:"Privacy notice"}), h("label",{class:"tiny",style:"gap:6px"}, h("input",{type:"checkbox",id:"wl-notice",checked:!!e.notified,disabled:ro,onchange:ev=>updWl(e.id,{notified:ev.target.checked},ev.target.checked?"recorded that the privacy notice was given":"unticked the privacy notice")}), "Told how we store and use their details")));
   b.append(h("div",{class:"blk"}, h("h4",{text:"Notes"}), h("textarea",{class:"notes",id:"keep-wl-notes-"+e.id,value:e.notes||"",disabled:ro,placeholder:"Keep this brief. Clinical details belong in Splose.",
     oninput:ev=>{ const v=ev.target.value; debounceSave("wlnotes"+e.id,()=>updWl(e.id,{notes:v},"edited the notes"),900); }})));
@@ -1635,11 +1647,11 @@ async function exportWaitlist(){
   const dl = await window.claude?.use?.("downloads");
   if (!dl){ toast("Downloads aren't available here. Open this page in a browser on claude.ai."); return; }
   const esc = v => { v = v==null ? "" : String(v); if (/^[=+\-@]/.test(v)) v = "'" + v; return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g,'""') + '"' : v; };
-  const rows = [["Position","Client","Parent / carer","Phone","Email","Date of birth","Service","Funding","Priority","Availability","Referred by","Date added","Status","Removed because","Privacy notice given","Notes","Contact log"].join(",")];
+  const rows = [["Position","Client","Parent / carer","Phone","Email","Date of birth","Service","Funding","Priority","Availability","Referred by","Date added","Status","Removed because","Privacy notice given","Splose link","Notes","Contact log"].join(",")];
   const pos = new Map(wlActive().map((e,i)=>[e.id,i+1]));
   for (const e of [...S.waitlist.values()].sort((a,b)=>(pos.get(a.id)||9999)-(pos.get(b.id)||9999) || wlOrder(a,b)))
     rows.push([pos.get(e.id)||"", e.name, e.guardian, e.phone, e.email, e.dob, e.service, WL_FUND[e.funding]||"", WL_PRI[e.priority||"normal"], e.availability, e.referral, e.added,
-      WL_STATUS[wlStatus(e)], e.removedReason||"", e.notified?"Yes":"No", e.notes, (e.log||[]).map(l=>`${new Date(l.at).toISOString().slice(0,16).replace("T"," ")} ${personName(l.by)}: ${l.text}`).join(" | ")].map(esc).join(","));
+      WL_STATUS[wlStatus(e)], e.removedReason||"", e.notified?"Yes":"No", e.splose||"", e.notes, (e.log||[]).map(l=>`${new Date(l.at).toISOString().slice(0,16).replace("T"," ")} ${personName(l.by)}: ${l.text}`).join(" | ")].map(esc).join(","));
   try {
     await dl.save({filename:`waitlist-backup-${todayStr()}.csv`, data:rows.join("\n")});
     if (S.me && !S.readOnly){ S.prefs = {...(S.prefs||{}), lastWlBackup:Date.now()}; enqueue("prefs", () => S.db.doc("data/users/"+S.me+"/prefs").set(S.prefs)); schedule(); }
@@ -1795,11 +1807,11 @@ async function exportCsv(){
   const dl = await window.claude?.use?.("downloads");
   if (!dl){ toast("Downloads aren't available here. Open this page in a browser on claude.ai."); return; }
   const esc = v => { v = v==null ? "" : String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g,'""') + '"' : v; };
-  const lines = [["Project","Section","Name","Assignee","Start Date","Due Date","Priority","Completed","Repeats","Tags","Notes","Subtasks","Comments","Waiting on"].join(",")];
+  const lines = [["Project","Section","Name","Assignee","Start Date","Due Date","Priority","Completed","Repeats","Tags","Notes","Subtasks","Comments","Waiting on","Splose link"].join(",")];
   for (const p of liveProjects()) for (const s of p.sections||[]) for (const t of tasksIn(p.id,s.id))
     lines.push([p.name, s.name, t.title, t.assignee?personName(t.assignee):"", t.start||"", t.due||"", t.priority==="none"?"":PRI[t.priority], t.done?"Yes":"", t.recur&&t.recur!=="none"?RECUR[t.recur]:"",
       (t.tags||[]).join(", "), t.notes||"", (t.subtasks||[]).map(x=>(x.done?"[x] ":"[ ] ")+x.title).join("; "), (t.comments||[]).map(c=>personName(c.by)+": "+c.text).join(" | "),
-      (t.blockedBy||[]).map(i=>S.tasks.get(i)?.title).filter(Boolean).join("; ")].map(esc).join(","));
+      (t.blockedBy||[]).map(i=>S.tasks.get(i)?.title).filter(Boolean).join("; "), t.splose||""].map(esc).join(","));
   try { await dl.save({filename:`workbench-backup-${todayStr()}.csv`, data:lines.join("\n")}); }
   catch(e){ if (e && e.code !== "declined") toast("Couldn't save the backup file."); }
 }

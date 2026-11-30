@@ -544,7 +544,7 @@ async function sendNotice(ids, subject, lines, kind, includeMe){
     .filter(([,m]) => m && m.email && EMAIL_RE.test(m.email) && (!kind || (m.notify||{})[kind] !== false));
   if (!rc.length || S.mailOff) return false;
   const mcp = await window.claude?.use?.("mcp");
-  if (!mcp){ S.mailOff = true; return false; }
+  if (!mcp){ S.mailOff = true; S.mailOffWhy = "Emails can't be sent from this view. Open Workbench on claude.ai in a browser."; schedule(); return false; }
   const names = rc.map(([i]) => personName(i)).join(", ");
   try {
     await mcp.callTool("Gmail", "send_message", {to: rc.map(([,m]) => m.email), subject: clean(subject), body: lines.join("\n")});
@@ -560,7 +560,7 @@ async function sendNotice(ids, subject, lines, kind, includeMe){
       blocked_by_policy: "Saved. Your organization doesn't allow sending email from here.",
       tool_error: `Saved, but Gmail couldn't email ${names}. Check their address in their profile.`
     }[c] || `Saved, but the email to ${names} may not have been sent.`;
-    if (["server_not_connected","not_in_manifest","blocked_by_policy","needs_reauth"].includes(c)) S.mailOff = true;
+    if (["server_not_connected","not_in_manifest","blocked_by_policy","needs_reauth","approval_required"].includes(c)){ S.mailOff = true; S.mailOffWhy = msg.replace(/^Saved[^.]*\.\s*/, "Emails aren't being sent from your account. "); }
     toast(msg); return false;
   }
 }
@@ -673,6 +673,7 @@ function renderSide(){
   if (S.db && !S.readOnly) foot.append(h("button",{class:"nav-item",onclick:()=>openModal({type:"import"})}, svg(I.up), "Import from Asana"));
   if (S.db) foot.append(h("button",{class:"nav-item",onclick:exportCsv}, svg(I.dl), "Download a backup"));
   if (S.db) foot.append(h("button",{class:"nav-item"+(S.view==="trash"?" on":""),onclick:()=>go("trash")}, svg(I.trash), "Trash"));
+  if (S.mailOff && !S.readOnly) foot.append(h("div",{class:"tiny",style:"display:block;padding:6px 8px;color:var(--warn)",text:S.mailOffWhy || "Emails can't be sent from your account. Connect Gmail in claude.ai Settings → Connectors, then reload this page."}));
   if (S.me) foot.append(h("div",{class:"me-row"}, avatar(S.me), h("span",{}, h("b",{text:personName(S.me)}), " ", !S.readOnly ? h("button",{class:"linkbtn",onclick:()=>openModal({type:"profile"}),text:"Edit profile"}) : null)));
   side.append(foot);
 }

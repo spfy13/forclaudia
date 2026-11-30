@@ -284,6 +284,7 @@ details.hist summary{cursor:pointer;color:var(--muted);font-size:13px;font-weigh
 <div id="layer"></div>
 <input type="file" id="csv-file" accept=".csv,text/csv" hidden>
 <input type="file" id="att-file" multiple hidden>
+<input type="file" id="wl-csv" accept=".csv,text/csv" hidden>
 
 <script>
 (() => {
@@ -1399,6 +1400,27 @@ function modal(m){
       h("label",{class:"tiny",style:"gap:8px;font-size:13px;color:var(--fg)"}, h("input",{type:"checkbox",id:"wln-notice",checked:f.notified,onchange:e=>{f.notified=e.target.checked;}}), "I've told them how we store and use their details (privacy notice)"),
       h("p",{class:"tiny",text:"Only record what you need to contact and prioritise them. Clinical history belongs in Splose."}),
       h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",onclick:save},"Add to waitlist")));
+  } else if (m.type==="wlImportStart"){
+    box.append(h("h2",{text:"Import your waitlist from Asana"}),
+      h("p",{text:"In Asana, open your waitlist project, click the arrow next to the project name, then Export / Print → CSV. Choose that file here. Next you'll match its columns to waitlist fields before anything is saved."}),
+      h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",onclick:()=>$("#wl-csv").click()}, svg(I.up,14), "Choose CSV file")));
+  } else if (m.type==="wlImport"){
+    box.classList.add("wide");
+    const opts = [h("option",{value:"-1",text:"— Don't import —"}), ...m.head.map((c,i)=>h("option",{value:String(i),text:c||`Column ${i+1}`}))];
+    const grid = h("div",{class:"fields"});
+    for (const [k,label] of Object.entries(WL_MAP_FIELDS)){
+      const s2 = h("select",{class:"sel",id:"wlm-"+k,onchange:e=>{m.map[k]=+e.target.value;schedule();}}, opts.map(o=>o.cloneNode(true))); s2.value = String(m.map[k]);
+      const sample = m.map[k] >= 0 ? (m.rows.map(r=>String(r[m.map[k]]||"").trim()).find(Boolean) || "") : "";
+      grid.append(h("label",{for:s2.id,text:label}), h("div",{style:"display:flex;flex-direction:column;gap:2px;min-width:0"}, s2, sample && k!=="phone" && k!=="email" && k!=="dob" ? h("span",{class:"tiny",style:"overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block",text:"e.g. "+sample.slice(0,60)}) : null));
+    }
+    const subs = m.parentCol >= 0 ? m.rows.filter(r=>String(r[m.parentCol]||"").trim()).length : 0;
+    const n = m.rows.length - subs;
+    box.append(h("h2",{text:"Match your columns"}), h("p",{text:`${m.file}: ${n} ${n===1?"entry":"entries"} found${subs?` (plus ${subs} subtask${subs===1?"":"s"}, which will be skipped)`:""}. Check each field points at the right column. Nothing is saved until you click Import.`}), grid,
+      h("div",{class:"checks"},
+        h("label",{}, h("input",{type:"checkbox",id:"wlm-scan",checked:m.scanNotes,onchange:e=>{m.scanNotes=e.target.checked;}}), "If phone or email is empty, look for one in the notes"),
+        h("label",{}, h("input",{type:"checkbox",id:"wlm-dupe",checked:m.skipDupes,onchange:e=>{m.skipDupes=e.target.checked;}}), "Skip people whose name is already on the waitlist")),
+      m.busy ? h("p",{style:"color:var(--fg)",text:m.busy}) : null,
+      h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",disabled:!!m.busy || m.map.name < 0,onclick:()=>runWlImport(m)}, m.map.name < 0 ? "Choose the client name column" : `Import ${n}`)));
   } else if (m.type==="wlRemove"){
     const e = S.waitlist.get(m.id); if (m.reason == null) m.reason = WL_REASONS[0];
     const rs = h("select",{id:"wlr-reason",onchange:ev=>{m.reason=ev.target.value;}}, WL_REASONS.map(r=>h("option",{value:r,text:r}))); rs.value = m.reason;
@@ -1527,6 +1549,7 @@ function renderWaitlist(main){
   const active = wlActive();
   main.append(pageHead("Waitlist", `${active.length} waiting${active.length ? ` · longest wait ${waitLabel(active.map(e=>e.added).filter(Boolean).sort()[0])}` : ""}`,
     h("div",{style:"display:flex;gap:8px;flex-wrap:wrap"}, h("button",{class:"btn",onclick:exportWaitlist}, svg(I.dl,14), "Download waitlist backup"),
+      !S.readOnly ? h("button",{class:"btn",onclick:()=>openModal({type:"wlImportStart"})}, svg(I.up,14), "Import from Asana") : null,
       !S.readOnly ? h("button",{class:"btn primary",onclick:()=>openModal({type:"wlNew"})}, svg(I.plus,14), "Add to waitlist") : null)));
   const since = wlDaysSinceBackup();
   if (S.waitlist.size && (since == null || since >= 7)) main.append(h("div",{class:"banner"}, since == null ? "This waitlist is only stored here. Download a backup now, and at least weekly, and keep it somewhere secure: it contains client names and phone numbers." : `Your last waitlist backup was ${since} days ago. Download a new one and store it securely.`));
@@ -1696,6 +1719,76 @@ $("#csv-file").addEventListener("change", async e => {
   if (S.modal) { S.modal.busy = "Reading file…"; schedule(); }
   try { await importCsv(f); } catch(err){ console.warn(err); if (S.modal) S.modal.busy = null; toast("Couldn't read that file. Make sure it's the CSV exported from Asana."); }
 });
+
+/* ---------- waitlist import from an Asana CSV ---------- */
+const WL_MAP_FIELDS = {name:"Client name *", guardian:"Parent / carer", phone:"Phone", email:"Email", dob:"Date of birth", service:"Service needed", funding:"Funding",
+  priority:"Priority", availability:"Availability", referral:"Referred by", added:"Date added", notes:"Notes", completed:"Completed (marks as taken off the list)"};
+const WL_GUESS = {name:["name","client","client name","task name","task","title"], guardian:["parent","carer","guardian","parent/carer","parent name"], phone:["phone","mobile","phone number","contact number","mob"],
+  email:["email","email address","contact email"], dob:["dob","date of birth","birth date","birthday"], service:["service","service needed","section/column","section","column","type"],
+  funding:["funding","funding type","ndis"], priority:["priority","urgency"], availability:["availability","available","days available"], referral:["referral","referred by","referral source","source"],
+  added:["created at","date added","added","referral date"], notes:["notes","description","details"], completed:["completed at","completed"]};
+function guessCol(head, key){
+  const H = head.map(x => x.trim().toLowerCase());
+  for (const g of WL_GUESS[key]){ const i = H.indexOf(g); if (i >= 0) return i; }
+  if (key === "phone"){ const i = H.findIndex(x => /phone|mobile/.test(x)); if (i >= 0) return i; }
+  if (key === "email"){ const i = H.findIndex(x => /email/.test(x) && !/assignee/.test(x)); if (i >= 0) return i; }
+  return -1;
+}
+function toYmd(v){
+  v = String(v||"").trim(); if (!v) return "";
+  if (/^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0,10);
+  const au = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/.exec(v);
+  if (au){ let y = +au[3]; if (y < 100) y += y > 30 ? 1900 : 2000; return `${y}-${String(au[2]).padStart(2,"0")}-${String(au[1]).padStart(2,"0")}`; }
+  return "";
+}
+const PHONE_RE = /(?:\+?61\s?|0)[2-478](?:[\s-]?\d){8}/;
+const EMAIL_FIND = /[^\s@<>"',;:()]+@[^\s@<>"',;:()]+\.[a-z]{2,}/i;
+$("#wl-csv").addEventListener("change", async ev => {
+  const f = ev.target.files[0]; ev.target.value = ""; if (!f || !S.modal) return;
+  try {
+    const text = (await f.text()).replace(/^﻿/, "");
+    if (text.startsWith("PK")){ toast("That's an Excel file. In Asana choose Export / Print → CSV."); return; }
+    let rows = parseCsv(text, detectDelim(text));
+    const hi = rows.slice(0,8).findIndex(r => r.some(x => WL_GUESS.name.includes(x.trim().toLowerCase())));
+    if (hi > 0) rows = rows.slice(hi);
+    if (rows.length < 2){ toast("That file has no rows to import."); return; }
+    const head = rows[0].map(x => x.trim());
+    const map = {}; for (const k of Object.keys(WL_MAP_FIELDS)) map[k] = guessCol(head, k);
+    const parentCol = head.findIndex(x => /^parent task$/i.test(x));
+    S.modal = {type:"wlImport", file:f.name, head, rows:rows.slice(1), map, parentCol, scanNotes:true, skipDupes:true};
+    schedule();
+  } catch(err){ console.warn(err); toast("Couldn't read that file. Make sure it's a CSV."); }
+});
+async function runWlImport(m){
+  const get = (r, k) => m.map[k] >= 0 ? String(r[m.map[k]]||"").trim() : "";
+  const existing = new Set([...S.waitlist.values()].map(e => (e.name||"").trim().toLowerCase()));
+  let added = 0, skippedSub = 0, skippedDupe = 0;
+  const todo = [];
+  for (const r of m.rows){
+    if (m.parentCol >= 0 && String(r[m.parentCol]||"").trim()){ skippedSub++; continue; }
+    const name = get(r,"name"); if (!name) continue;
+    if (m.skipDupes && existing.has(name.toLowerCase())){ skippedDupe++; continue; }
+    existing.add(name.toLowerCase());
+    let notes = get(r,"notes"), phone = get(r,"phone"), email = get(r,"email");
+    if (m.scanNotes){ if (!phone){ const p = PHONE_RE.exec(notes); if (p) phone = p[0].trim(); } if (!email){ const e = EMAIL_FIND.exec(notes); if (e) email = e[0]; } }
+    const fund = get(r,"funding").toLowerCase();
+    const funding = !fund ? "" : /ndis/.test(fund) ? "ndis" : /private/.test(fund) ? "private" : /medicare|cdm|epc/.test(fund) ? "medicare" : "other";
+    const pr = get(r,"priority").toLowerCase();
+    const priority = /urgent/.test(pr) ? "urgent" : /high/.test(pr) ? "high" : "normal";
+    const done = !!get(r,"completed");
+    todo.push({name, guardian:get(r,"guardian"), phone, email, dob:toYmd(get(r,"dob")), service:get(r,"service"), funding, priority,
+      availability:get(r,"availability"), referral:get(r,"referral"), added:toYmd(get(r,"added")) || todayStr(), notes:notes.slice(0,5000), notified:false,
+      status: done ? "removed" : "waiting", removedReason: done ? "Completed in Asana" : null,
+      log:[{by:S.me, at:Date.now(), text:"imported them from Asana"}], createdBy:S.me, createdAt:Date.now(), updatedAt:Date.now()});
+  }
+  for (const e of todo){
+    added++; if (S.modal) { S.modal.busy = `Importing ${added} of ${todo.length}…`; schedule(); }
+    const id = rid(); S.waitlist.set(id, {id, ...e});
+    await enqueue("waitlist/"+id, () => S.db.doc("waitlist/"+id).set(e));
+  }
+  S.modal = null; S.wlStatus = "active"; go("waitlist");
+  toast(`Imported ${todo.length} ${todo.length===1?"person":"people"}` + (skippedDupe ? `, skipped ${skippedDupe} already on the list` : "") + (skippedSub ? `, skipped ${skippedSub} subtask${skippedSub===1?"":"s"}` : "") + ". Download a backup once you've checked them.");
+}
 
 /* ---------- export ---------- */
 async function exportCsv(){

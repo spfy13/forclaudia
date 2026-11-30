@@ -289,7 +289,17 @@ const PRI = {none:"No priority",low:"Low",medium:"Medium",high:"High"};
 const STATUS = {on_track:"On track",at_risk:"At risk",off_track:"Off track",complete:"Complete"};
 const RECUR = {none:"Doesn't repeat",daily:"Every day",weekdays:"Every weekday",weekly:"Every week",biweekly:"Every 2 weeks",monthly:"Every month"};
 const NOTIFY = {assigned:"A task is assigned to me", comments:"Comments and @mentions on my tasks", changes:"Changes to tasks I'm assigned to, created or follow", completed:"Tasks I follow are completed", reminders:"Due-date reminders"};
-const EMAIL_ON = false; // email notifications switched off: no patient details leave Workbench by email
+const EMAIL_ON = true;
+// Private emails: no task names, notes, comments or project names ever go into an email, only who did what and a link.
+const EMAIL_DETAIL = false;
+const GENERIC = {
+  assigned:["You've been assigned a task", "assigned you a task"],
+  comments:["New comment on a task", "commented on a task you're involved in, or mentioned you"],
+  changes:["A task you follow was updated", "updated a task you're involved in"],
+  completed:["A task you follow was completed", "completed a task you're involved in"],
+  reminders:["You have tasks due soon", "sent a reminder: you have tasks that are overdue or due in the next 2 days"],
+  rule:["A task was updated", "updated a task, and a project rule asked to let you know"]
+};
 const EMAIL_RE = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/;
 const S = {
   db:null, user:null, assets:null, me:null, readOnly:false, unavailable:false, slow:false, confirmed:{},
@@ -549,7 +559,10 @@ async function sendNotice(ids, subject, lines, kind, includeMe){
   if (!mcp){ S.mailOff = true; S.mailOffWhy = "Emails can't be sent from this view. Open Workbench on claude.ai in a browser."; schedule(); return false; }
   const names = rc.map(([i]) => personName(i)).join(", ");
   try {
-    await mcp.callTool("Gmail", "send_message", {to: rc.map(([,m]) => m.email), subject: clean(subject), body: lines.join("\n")});
+    const g = GENERIC[kind || "rule"] || GENERIC.rule;
+    const subj = EMAIL_DETAIL ? subject : g[0];
+    const body = EMAIL_DETAIL ? lines.join("\n") : `${personName(S.me)} ${g[1]}.\n\nOpen Workbench to see it: ${APP_URL}\n\nFor privacy, Workbench emails never include task details.`;
+    await mcp.callTool("Gmail", "send_message", {to: rc.map(([,m]) => m.email), subject: clean("[Workbench] " + subj), body});
     return names;
   } catch(e){
     const c = e && e.code; console.warn("email", e);
@@ -1211,7 +1224,7 @@ function drawer(t){
   if (!atts.length) ab.append(h("p",{class:"tiny",style:"margin:0",text: S.assets ? "Attach images, PDFs, videos or text files up to 20 MB." : "No files."}));
   b.append(ab);
   // followers
-  const fb = h("div",{class:"blk"}, h("h4",{text:"Followers"}), h("p",{class:"tiny",style:"margin:0 0 6px",text:"Followers see comments, changes and completion of this task in their Inbox."}));
+  const fb = h("div",{class:"blk"}, h("h4",{text:"Followers"}), h("p",{class:"tiny",style:"margin:0 0 6px",text:"Followers see comments, changes and completion of this task in their Inbox, and get a short email if they've turned emails on."}));
   const ppl = h("div",{class:"people"});
   for (const id of t.followers||[]) ppl.append(h("span",{class:"person"}, avatar(id), personName(id), !ro ? h("button",{class:"icon-btn","aria-label":"Remove follower",onclick:()=>updTask(t.id,{followers:(t.followers||[]).filter(x=>x!==id)},{silent:true,noRules:true})}, svg(I.x,10)) : null));
   if (!ro){ const others = teamList().filter(i => !(t.followers||[]).includes(i));

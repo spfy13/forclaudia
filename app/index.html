@@ -314,6 +314,7 @@ body.dragging,body.dragging *{cursor:grabbing!important;user-select:none}
 <input type="file" id="csv-file" accept=".csv,text/csv" hidden>
 <input type="file" id="att-file" multiple hidden>
 <input type="file" id="wl-csv" accept=".csv,text/csv" hidden>
+<input type="file" id="full-file" accept=".json,application/json" hidden>
 
 <script>
 (() => {
@@ -409,6 +410,7 @@ function nextDate(s, recur){
 
 /* ---------- people ---------- */
 function personName(id){
+  if (typeof id === "string" && id.startsWith("legacy:")) return id.slice(7) || "Former teammate";
   if (!id) return "Unassigned";
   const m = S.members.get(id); const p = S.profiles[id];
   return (m && m.nickname) || (p && p.name) || (id === S.me ? "You" : "Teammate");
@@ -438,7 +440,7 @@ function refreshProfiles(){
     if (sig !== S.profSig){ S.profSig = sig; S.profiles = ps; schedule(); }
   });
 }
-const teamList = () => peopleIds().sort((a,b)=> (a===S.me?-1:b===S.me?1: personName(a).localeCompare(personName(b))));
+const teamList = () => peopleIds().filter(i => !String(i).startsWith("legacy:")).sort((a,b)=> (a===S.me?-1:b===S.me?1: personName(a).localeCompare(personName(b))));
 const personSelect = (id, value, onchange, emptyLabel) => { const s = h("select",{class:"sel",id,onchange}, emptyLabel ? h("option",{value:"",text:emptyLabel}) : null, teamList().map(i=>h("option",{value:i,text:personName(i)+(i===S.me?" (you)":"")}))); s.value = value || ""; return s; };
 
 /* ---------- writes: one at a time per document ---------- */
@@ -725,7 +727,7 @@ function renderSide(){
   side.append(nav);
   const foot = h("div",{class:"side-foot"});
   if (S.db && !S.readOnly) foot.append(h("button",{class:"nav-item",onclick:()=>openModal({type:"import"})}, svg(I.up), "Import from Asana"));
-  if (S.db) foot.append(h("button",{class:"nav-item",onclick:exportCsv}, svg(I.dl), "Download a backup"));
+  if (S.db) foot.append(h("button",{class:"nav-item",onclick:()=>openModal({type:"backup"})}, svg(I.dl), "Backup & move"));
   if (S.db) foot.append(h("button",{class:"nav-item"+(S.view==="trash"?" on":""),onclick:()=>go("trash")}, svg(I.trash), "Trash"));
   if (S.mailOff && !S.readOnly) foot.append(h("div",{class:"tiny",style:"display:block;padding:6px 8px;color:var(--warn)",text:S.mailOffWhy || "Emails can't be sent from your account. Connect Gmail in claude.ai Settings → Connectors, then reload this page."}));
   if (S.me) foot.append(h("div",{class:"me-row"}, avatar(S.me), h("span",{}, h("b",{text:personName(S.me)}), " ", !S.readOnly ? h("button",{class:"linkbtn",onclick:()=>openModal({type:"profile"}),text:"Edit profile"}) : null)));
@@ -742,6 +744,8 @@ function renderMain(){
       h("p",{text:"Not Asana saves your team's projects in Claude. Open this page on claude.ai while signed in to see and change your tasks."}))));
     return;
   }
+  if (S.appSettings && S.appSettings.movedTo && MOVED_RE.test(S.appSettings.movedTo)) main.append(h("div",{class:"banner",style:"background:var(--bad-soft);font-size:14px"},
+    h("b",{text:"Not Asana has moved. "}), "Please stop using this copy and open the new one: ", h("a",{href:S.appSettings.movedTo,target:"_blank",rel:"noopener noreferrer",text:"Open the new Not Asana \u2197"})));
   if (S.readOnly) main.append(h("div",{class:"banner",text:"You can see this workspace but not change it. Ask the owner to share it with you as an Editor."}));
   if (S.slow && !S.confirmed.tasks) main.append(h("div",{class:"banner",text:S.loaded.tasks ? "Couldn't reach the server. What you see may be out of date." : "Still connecting to your workspace…"}));
   const p = S.projects.get(S.pid);
@@ -1446,6 +1450,44 @@ function modal(m){
       h("label",{class:"tiny",style:"gap:8px;font-size:13px;color:var(--fg)"}, h("input",{type:"checkbox",id:"wln-notice",checked:f.notified,onchange:e=>{f.notified=e.target.checked;}}), "I've told them how we store and use their details (privacy notice)"),
       h("p",{class:"tiny",text:"Only record what you need to contact and prioritise them. Clinical history belongs in Splose."}),
       h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",onclick:save},"Add to waitlist")));
+  } else if (m.type==="backup"){
+    box.classList.add("wide");
+    const moved = (S.appSettings && S.appSettings.movedTo) || "";
+    if (m.link == null) m.link = moved;
+    const link = h("input",{id:"keep-move-link",value:m.link,placeholder:"https://claude.ai/artifact/…",oninput:e=>{m.link=e.target.value;}});
+    box.append(h("h2",{text:"Backup & move"}),
+      h("h3",{text:"Spreadsheet backups"}), h("p",{text:"Easy to open in Excel or Numbers. Good for keeping a copy, not for restoring."}),
+      h("div",{style:"display:flex;gap:8px;flex-wrap:wrap"}, h("button",{class:"btn",onclick:exportCsv}, svg(I.dl,14), "Tasks (CSV)"), h("button",{class:"btn",onclick:exportWaitlist}, svg(I.dl,14), "Waitlist (CSV)")),
+      h("h3",{text:"Full backup"}), h("p",{text:"Everything in one file: projects, tasks, comments, history, the waitlist with its order, and settings. Use it to restore, or to move Not Asana to someone else's account. It contains client details, so store it securely."}),
+      h("div",{style:"display:flex;gap:8px;flex-wrap:wrap"}, h("button",{class:"btn primary",onclick:exportFull}, svg(I.dl,14), "Download full backup"),
+        !S.readOnly ? h("button",{class:"btn",onclick:()=>openModal({type:"restoreStart"})}, svg(I.up,14), "Restore from full backup") : null),
+      !S.readOnly ? h("h3",{text:"Moved to a new copy?"}) : null,
+      !S.readOnly ? h("p",{text:"Paste the new copy's link to show everyone using this one a notice pointing them there."}) : null,
+      !S.readOnly ? h("div",{class:"def-add"}, link, h("button",{class:"btn",style:"flex:0 0 auto",onclick:()=>{ const v=(m.link||"").trim();
+        if (v && !MOVED_RE.test(v)){ toast("Paste a link that starts with https://claude.ai/"); return; }
+        S.appSettings = {...(S.appSettings||{}), movedTo:v}; schedule(); enqueue("settings/app", ()=>S.db.doc("settings/app").set(S.appSettings)).then(()=>toast(v ? "Moved notice is showing" : "Moved notice removed")); }}, moved ? "Update notice" : "Show moved notice"),
+        moved ? h("button",{class:"btn ghost",style:"flex:0 0 auto",onclick:()=>{ m.link=""; S.appSettings = {...(S.appSettings||{}), movedTo:""}; schedule(); enqueue("settings/app", ()=>S.db.doc("settings/app").set(S.appSettings)); }},"Remove notice") : null) : null,
+      h("div",{class:"acts"}, h("button",{class:"btn",onclick:()=>{S.modal=null;schedule();}},"Done")));
+  } else if (m.type==="restoreStart"){
+    const empty = !S.projects.size && !S.tasks.size && !S.waitlist.size;
+    box.append(h("h2",{text:"Restore from full backup"}),
+      empty ? h("p",{text:"Choose a full backup file (.json) downloaded from Not Asana. Before restoring, ask everyone on the team to open this copy once, so you can match each person to their old self."})
+            : h("p",{text:"This copy already has projects, tasks or waitlist entries. To avoid duplicates, restore only into a new, empty copy of Not Asana."}),
+      h("div",{class:"acts"}, cancel, empty ? h("button",{class:"btn primary",onclick:()=>$("#full-file").click()}, svg(I.up,14), "Choose backup file") : null));
+  } else if (m.type==="restore"){
+    box.classList.add("wide");
+    const d = m.data; const team = teamList();
+    const grid = h("div",{class:"fields"});
+    for (const [oldId, nm] of Object.entries(d.people||{})){
+      const sel = h("select",{class:"sel",id:"rm-"+oldId,onchange:e=>{ m.map[oldId] = e.target.value; }}, h("option",{value:"",text:`Not here yet: keep as “${nm}”`}), team.map(i=>h("option",{value:i,text:personName(i)+(i===S.me?" (you)":"")})));
+      sel.value = m.map[oldId] || "";
+      grid.append(h("label",{for:sel.id,text:nm}), sel);
+    }
+    box.append(h("h2",{text:"Match your team"}),
+      h("p",{text:`This backup from ${new Date(d.exportedAt).toLocaleString()} has ${d.projects.length} projects, ${d.tasks.length} tasks and ${d.waitlist.length} waitlist entries. Match each person from the old copy to someone here, so assignments, comments and history stay with them. People who haven't opened this copy yet won't be in the list.`}),
+      grid, h("p",{class:"tiny",text:"Attached files aren't included in backups. Tasks that had files get a note listing them, so you can re-attach them."}),
+      m.busy ? h("p",{style:"color:var(--fg)",text:m.busy}) : null,
+      h("div",{class:"acts"}, cancel, h("button",{class:"btn primary",disabled:!!m.busy,onclick:()=>runRestore(m)}, "Restore everything")));
   } else if (m.type==="wlImportStart"){
     box.append(h("h2",{text:"Import your waitlist from Asana"}),
       h("p",{text:"In Asana, open your waitlist project, click the arrow next to the project name, then Export / Print → CSV. Choose that file here. Next you'll match its columns to waitlist fields before anything is saved."}),
@@ -2026,6 +2068,57 @@ async function runWlImport(m){
   toast(`Imported ${todo.length} ${todo.length===1?"person":"people"}` + (skippedDupe ? `, skipped ${skippedDupe} already on the list` : "") + (skippedSub ? `, skipped ${skippedSub} subtask${skippedSub===1?"":"s"}` : "") + ". Download a backup once you've checked them.");
 }
 
+/* ---------- full backup, restore and moving to another account ---------- */
+const MOVED_RE = /^https:\/\/claude\.ai\/[^\s]+$/;
+async function exportFull(){
+  const dl = await window.claude?.use?.("downloads");
+  if (!dl){ toast("Downloads aren't available here. Open this page in a browser on claude.ai."); return; }
+  const ids = new Set(peopleIds());
+  for (const e of S.waitlist.values()){ if (e.assignee) ids.add(e.assignee); if (e.createdBy) ids.add(e.createdBy); for (const l of e.log||[]) if (l.by) ids.add(l.by); }
+  const people = {}; for (const id of ids) people[id] = personName(id);
+  const data = {format:"not-asana-backup", version:1, exportedAt:new Date().toISOString(), people,
+    projects:[...S.projects.values()], tasks:[...S.tasks.values()], waitlist:[...S.waitlist.values()],
+    waitlistSettings:S.wlSettings || null, members:[...S.members].map(([id, mm]) => ({id, ...mm}))};
+  try { await dl.save({filename:`not-asana-full-backup-${todayStr()}.json`, data:JSON.stringify(data)}); toast("Full backup saved. It contains client details, so store it securely."); }
+  catch(e){ if (e && e.code !== "declined") toast("Couldn't save the backup file."); }
+}
+$("#full-file").addEventListener("change", async ev => {
+  const f = ev.target.files[0]; ev.target.value = ""; if (!f) return;
+  try {
+    const d = JSON.parse(await f.text());
+    if (!d || d.format !== "not-asana-backup" || !Array.isArray(d.tasks) || !Array.isArray(d.projects) || !Array.isArray(d.waitlist)){ toast("That isn't a Not Asana full backup file."); return; }
+    const map = {}; const team = teamList();
+    for (const [oldId, nm] of Object.entries(d.people||{})){ const hit = team.find(i => personName(i).toLowerCase() === String(nm).toLowerCase()); if (hit) map[oldId] = hit; }
+    S.modal = {type:"restore", data:d, map}; schedule();
+  } catch(err){ console.warn(err); toast("Couldn't read that file. Choose the .json full backup."); }
+});
+async function runRestore(m){
+  if (S.projects.size || S.tasks.size || S.waitlist.size){ toast("This copy isn't empty any more, so nothing was restored."); return; }
+  const d = m.data;
+  const mp = id => id == null ? id : (m.map[id] || ((d.people||{})[id] ? "legacy:" + d.people[id] : id));
+  const jobs = [];
+  const put = (path, body) => jobs.push(() => S.db.doc(path).set(JSON.parse(JSON.stringify(body))));
+  for (const p of d.projects){ const {id, ...b} = p; b.createdBy = mp(b.createdBy); if (b.deletedBy) b.deletedBy = mp(b.deletedBy);
+    b.rules = (b.rules||[]).map(r => (r.action==="assign"||r.action==="email") ? {...r, value:mp(r.value)} : r); put("projects/"+id, b); }
+  for (const t of d.tasks){ const {id, ...b} = t;
+    b.assignee = mp(b.assignee); b.createdBy = mp(b.createdBy); if (b.deletedBy) b.deletedBy = mp(b.deletedBy);
+    b.followers = (b.followers||[]).map(mp); b.history = (b.history||[]).map(x => ({...x, by:mp(x.by)}));
+    b.comments = (b.comments||[]).map(c => ({...c, by:mp(c.by), mentions:(c.mentions||[]).map(mp)}));
+    if ((b.attachments||[]).length){ b.notes = (b.notes ? b.notes + "\n\n" : "") + "Files not carried over when Not Asana moved: " + b.attachments.map(a => a.name).join(", "); b.attachments = []; }
+    put("tasks/"+id, b); }
+  for (const e of d.waitlist){ const {id, ...b} = e; b.assignee = mp(b.assignee); b.createdBy = mp(b.createdBy); b.log = (b.log||[]).map(x => ({...x, by:mp(x.by)})); put("waitlist/"+id, b); }
+  if (d.waitlistSettings) put("settings/waitlist", d.waitlistSettings);
+  for (const mm of d.members||[]){ const nid = m.map[mm.id]; if (!nid) continue; const cur = S.members.get(nid) || {};
+    put("members/"+nid, {...cur, nickname:cur.nickname || mm.nickname || "", email:cur.email || mm.email || "", notify:cur.notify || mm.notify || undefined, joinedAt:cur.joinedAt || Date.now()}); }
+  let done = 0, failed = 0;
+  for (let i = 0; i < jobs.length; i += 8){
+    await Promise.all(jobs.slice(i, i+8).map(f => f().catch(err => { failed++; console.warn(err); })));
+    done = Math.min(jobs.length, i + 8); if (S.modal){ S.modal.busy = `Restoring ${done} of ${jobs.length}…`; schedule(); }
+  }
+  S.modal = null; go("my");
+  toast(failed ? `Restored, but ${failed} item${failed>1?"s":""} couldn't be saved. Try restoring again into a fresh copy.` : `Restored ${d.projects.length} project${d.projects.length===1?"":"s"}, ${d.tasks.length} task${d.tasks.length===1?"":"s"} and ${d.waitlist.length} waitlist ${d.waitlist.length===1?"entry":"entries"}.`);
+}
+
 /* ---------- export ---------- */
 async function exportCsv(){
   const dl = await window.claude?.use?.("downloads");
@@ -2083,6 +2176,7 @@ async function boot(){
   sub("members", snap => { S.members = new Map(snap.docs.map(d => [d.id, d.data()])); });
   sub("waitlist", snap => { S.waitlist = new Map(snap.docs.map(d => [d.id, {id:d.id, ...d.data()}])); });
   db.doc("settings/waitlist").onSnapshot(sn => { S.wlSettings = sn.exists ? sn.data() : null; schedule(); }, e => console.warn("waitlist settings", e));
+  db.doc("settings/app").onSnapshot(sn => { S.appSettings = sn.exists ? sn.data() : null; schedule(); }, e => console.warn("app settings", e));
   if (S.me){
     db.doc("data/users/"+S.me+"/prefs").onSnapshot(s => { if (s.exists) S.prefs = s.data(); else if (!S.prefs) S.prefs = null; schedule(); }, e => console.warn("prefs", e));
     if (!S.readOnly){
